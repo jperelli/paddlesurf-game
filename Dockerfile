@@ -6,6 +6,7 @@ COPY . .
 RUN npm run build
 
 FROM node:24-alpine
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /opt/yarn*
 WORKDIR /app
 ENV NODE_ENV=production PORT=80 DB_PATH=/data/scores.db
 COPY --from=build /app/dist ./dist
