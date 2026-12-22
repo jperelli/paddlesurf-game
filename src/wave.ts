@@ -70,10 +70,10 @@ export const FADE_Z = 28;
 export const SHORE_Z = 52;
 export const BEACH_Z = 58;
 export const SMALL_WAVE_MAX = 0.5;
-/** Width (m) of the curling lip zone next to the whitewater: the pocket. */
-export const CURL_WIDTH = 9;
+/** Width (m) of the hollow stretch next to the whitewater: the pocket. */
+const CURL_WIDTH = 9;
 /** How much a face that is standing up rises above the swell height: the lip stands tall at the pocket. */
-export const LIP_LIFT = 0.35;
+const LIP_LIFT = 0.35;
 
 export interface SeaPoint {
   y: number;
@@ -182,17 +182,6 @@ export function peelLabel(w: Wave): string {
   return w.peel === 1 ? `${t('right only')} →` : w.peel === -1 ? `← ${t('left only')}` : '← A-frame →';
 }
 
-/** Distance (m) along the crest from x to the nearest breaking lip, the moving edge of the whitewater. */
-export function lipDistance(w: Wave, x: number, t: number, spot: SpotConfig): number {
-  let best = Infinity;
-  for (const f of w.fronts) {
-    const r = spot.peelSpeed * (t - f.startT);
-    const d = f.dir === 0 ? Math.abs(Math.abs(x - f.x) - r) : Math.abs((x - f.x) * f.dir - r);
-    if (d < best) best = d;
-  }
-  return best;
-}
-
 /** Seconds since the whitewater reached x (negative: not broken there yet, -Infinity: no fronts). */
 export function brokenAge(w: Wave, x: number, t: number, spot: SpotConfig): number {
   let best = -Infinity;
@@ -235,35 +224,135 @@ export function steepness(w: Wave, x: number, t: number, spot: SpotConfig): numb
   return ramp * lateral * w.hollow;
 }
 
-/** Asymmetric profile across the travel direction. d > 0 is the shore side (steep face). */
-export function profile(d: number, L: number, steep = 0, broken = 0): number {
-  if (d > 0) {
-    const s = L * (0.55 - 0.22 * steep) * (1 + 0.5 * broken);
-    const p = 2 + 1.6 * steep;
-    return Math.exp(-((d / s) ** p));
-  }
-  const u = d / (1.6 * L);
-  return Math.exp(-u * u);
+/** Everything about a wave that only depends on where along the crest you look. */
+export interface WaveColumn {
+  cz: number;
+  /** Height of the crest above still water here. */
+  amp: number;
+  length: number;
+  /** Horizontal length of the hollow face. */
+  face: number;
+  /** 0 green .. 1 whitewater, as `brokenAmount`. */
+  foam: number;
+  /** The same for the shape: 0 = clean face, 1 = tumbling wall of whitewater. */
+  wall: number;
+  /** Seconds since the whitewater got here. */
+  age: number;
+  steep: number;
+  /** How far the lip has come over: 0 = still standing at the crest, 1 = landing in the trough. */
+  thrown: number;
+  /** How far forward (m) the lip lands from the crest; 0 = nothing pitches here. */
+  reach: number;
 }
+
+export const newColumn = (): WaveColumn => ({ cz: 0, amp: 0, length: 1, face: 1, foam: 0, wall: 0, age: 0, steep: 0, thrown: 0, reach: 0 });
+
+/** Distance (m) along the crest until the whitewater gets to x; negative once it has passed. */
+function breakLead(w: Wave, x: number, t: number, spot: SpotConfig): number {
+  // Before the wave breaks the peak is already on its way over.
+  if (w.fronts.length === 0) return Math.abs(x - w.peakX) + (spot.peelSpeed * (w.breakZ - crestZ(w, t))) / w.speed;
+  let best = Infinity;
+  for (const f of w.fronts) {
+    const age = t - f.startT;
+    let d = (f.dir === 0 ? Math.abs(x - f.x) : (x - f.x) * f.dir) - spot.peelSpeed * age;
+    if (f !== w.fronts[0]) d += 5 * Math.max(0, 1 - age);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+export function waveColumn(w: Wave, x: number, t: number, spot: SpotConfig, c: WaveColumn): WaveColumn {
+  c.cz = crestZAt(w, x, t);
+  c.length = w.length;
+  const h = localHeight(w, x, t) * smoothstep(SPAWN_Z, SPAWN_Z + 20, c.cz);
+  const st = steepness(w, x, t, spot);
+  c.foam = brokenAmount(w, x, t, spot);
+  // The face takes a stretch as long as the wave is tall to turn into whitewater.
+  const lead = w.isSet ? breakLead(w, x, t, spot) : Infinity;
+  const soft = 0.7 + 0.5 * h;
+  const shore = smoothstep(w.fadeZ + 7, w.fadeZ + 10, c.cz);
+  c.wall = Math.max(shore, w.fronts.length > 0 ? smoothstep(soft, -soft, lead + 0.4 * foamEdgeWobble(x, t, w.id)) * (1 - 0.92 * reformAmount(w, c.cz)) : 0);
+  // The ragged edge of the foam never bares water that is already tumbling.
+  c.foam = Math.max(c.foam, c.wall);
+  c.age = c.foam > 0 ? Math.max(0, brokenAge(w, x, t, spot)) : 0;
+  c.steep = st * (1 - c.wall);
+  c.amp = h * (1 + LIP_LIFT * c.steep + 0.12 * c.wall) * (1 - 0.38 * c.wall * (1 - Math.exp(-c.age / 5)));
+  c.face = w.length * (0.95 - 0.25 * st);
+  c.thrown = 0;
+  c.reach = 0;
+  if (w.isSet && st > 0.05 && c.wall < 1) {
+    const ragged = 0.35 * Math.sin(1.9 * x + 1.3 * t + w.id) + 0.2 * Math.sin(4.7 * x - 2.1 * t);
+    const over = 1.15 - (lead + ragged) / (1.5 + 2.2 * h);
+    if (over > 0) {
+      c.thrown = Math.min(1.15, over);
+      c.reach = c.amp * (0.3 + 0.55 * w.hollow) * smoothstep(0.05, 0.4, st) * (1 - c.wall);
+    }
+  }
+  return c;
+}
+
+/**
+ * Cross-section of the wave, d metres of water ahead (shoreward) of the crest: height, and how far
+ * the water leans forward. A swell is a rounded hump; as it stands up the face goes concave with
+ * the crest hanging over it; broken, it is a blunt wall of whitewater.
+ */
+export function waveSection(c: WaveColumn, d: number, out: SeaPoint): SeaPoint {
+  const { length: L, steep, wall, amp } = c;
+  let g: number;
+  if (d > 0) {
+    const s = d / (0.62 * L);
+    g = Math.exp(-s * s);
+    const hollow = Math.min(1, 1.5 * steep);
+    if (hollow > 0) {
+      const u = d / c.face;
+      const dip = (u - 1.15) / 0.4;
+      const concave = (u < 1 ? Math.pow(1 - u, 2.1) : 0) - 0.06 * Math.exp(-dip * dip);
+      g += hollow * (concave - g);
+    }
+    if (wall > 0) {
+      const r = d / (0.42 * L + 0.3 * amp);
+      g += wall * (Math.exp(-r * r * r * r) - g);
+    }
+  } else {
+    const u = d / ((1.6 - 0.4 * steep) * L);
+    g = Math.exp(-u * u);
+  }
+  out.y = amp * g;
+  out.z = g > 0 ? amp * (0.55 * steep + 0.45 * wall) * g * g * Math.sqrt(g) : 0;
+  return out;
+}
+
+/**
+ * The lip: a sheet thrown from the crest, falling along a parabola. q runs from the crest (0) to its
+ * tip (1); offsets are from the crest. The underside is the roof of the barrel.
+ */
+export function lipSection(c: WaveColumn, q: number, under: boolean, out: SeaPoint): SeaPoint {
+  const a = c.thrown * q;
+  out.z = c.reach * a;
+  out.y = c.amp * (0.1 * a - a * a);
+  if (under) {
+    const vz = c.reach;
+    const vy = c.amp * (0.1 - 2 * a);
+    const k = (c.amp * 0.13 * Math.min(1, 4 * c.thrown) * Math.sqrt(1 - q)) / Math.hypot(vz, vy, 1e-6);
+    out.z += vy * k;
+    out.y -= vz * k;
+  }
+  return out;
+}
+
+const _col = newColumn();
+const _sec: SeaPoint = { y: 0, z: 0 };
 
 /**
  * Displacement of the water at material position (x, z) from this wave: vertical rise plus a
  * forward (shoreward) lean so a hollow face stands up near-vertical and the whitewater runs ahead.
  */
 export function waveDisplaceAt(w: Wave, x: number, z: number, t: number, spot: SpotConfig, out: SeaPoint): void {
-  const cz = crestZAt(w, x, t);
-  const d = z - cz;
-  const L = w.length;
-  if (d > 3.5 * L || d < -5 * L) return;
-  const h = localHeight(w, x, t);
-  const broken = brokenAmount(w, x, t, spot);
-  const steep = steepness(w, x, t, spot) * (1 - broken);
-  const amp = h * (1 + LIP_LIFT * steep) * (1 - 0.35 * broken);
-  const f = profile(d, L, steep, broken);
-  let y = amp * f;
-  if (broken > 0) y += broken * 0.12 * amp * Math.sin(2.7 * x + 6 * t) * Math.cos(1.9 * d - 4 * t);
-  out.y += y;
-  out.z += (0.7 * steep * amp + 0.9 * broken * amp) * f * f;
+  const d = z - crestZAt(w, x, t);
+  if (d > 3.5 * w.length || d < -5 * w.length) return;
+  waveSection(waveColumn(w, x, t, spot, _col), d, _sec);
+  out.y += _sec.y;
+  out.z += _sec.z;
 }
 
 export function waveHeightAt(w: Wave, x: number, z: number, t: number, spot: SpotConfig): number {

@@ -210,6 +210,6 @@ export class SkyDome {
     scene.add(this.dome, this.clouds);
     scene.environment = this.envTarget.texture;
     scene.background = null;
-    scene.fog = new THREE.Fog(this.horizon, 50, 150);
+    scene.fog = new THREE.Fog(this.horizon, 90, 1300);
   }
 }

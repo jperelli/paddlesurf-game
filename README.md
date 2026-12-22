@@ -20,7 +20,7 @@ Open the printed URL. The UI is in English or Spanish, following the browser lan
    - in the impact zone: wipeout if you sit still, are sideways to it, hit the unbroken lip nose-first, or the whitewater is too high; low fresh foam can be punched through nose-first (or shoves you in if it catches you from behind), and after a few seconds the foam has dissipated and rolls under you harmlessly
    - sitting still in the pocket as it arrives also throws you
    - anywhere else: the wave passes under you
-2. **Riding.** The camera drops in behind the board. The wave peels away from the peak and you ride away from the lip. `←`/`→` carve: the lean builds the longer you hold (fast ease-in, up to a very quick turn); past the mark on the Carve gauge the rail starts to catch and you have a moment to ease off before you fall. `↑`/`↓` lean toward the nose or tail, further the longer you hold, straight back to centre on release: nose = faster but turns less, tail = slower but turns more. `Space` paddles for extra speed on the face; get too far ahead of the wave and it lets you go (ride over, points kept).
+2. **Riding.** The camera drops in behind the board, on the flat water in front of the whitewater, looking into the face. The wave peels away from the peak and you ride away from the lip. `←`/`→` carve: the lean builds the longer you hold (fast ease-in, up to a very quick turn); past the mark on the Carve gauge the rail starts to catch and you have a moment to ease off before you fall. `↑`/`↓` lean toward the nose or tail, further the longer you hold, straight back to centre on release: nose = faster but turns less, tail = slower but turns more. `Space` paddles for extra speed on the face; get too far ahead of the wave and it lets you go (ride over, points kept).
 3. **End of the wave.** Either a section closes out in front of you (or the foam catches you from behind), you catch a rail, you climb over the back, you outrun the wave, or it fades out near the shore with no push left. Points depend on wave size, time on the face and how high in the pocket you ride.
 4. Press any key to paddle back out. Wipeouts cost extra energy.
 
@@ -30,7 +30,7 @@ The peak hint (two translucent blue arrows pulsing above the peak, pointing to t
 
 ## Look
 
-The colours and the player are taken from Julian's reference photo and baked in: olive-green wave face, grey-blue deep water, a paddler in a black full wetsuit crouched side-on to the wave, and a red SUP with an orange striped nose and a yellow-green tail. Nothing has to be loaded at runtime; `src/palette.ts` holds the sampled colours and `src/surfer.ts` builds the board deck and the paddler from them.
+The colours and the player are taken from Julian's reference photo and baked in: olive-green wave face, grey-blue deep water, a paddler in a black full wetsuit crouched side-on to the wave, and a red SUP with an orange striped nose and a yellow-green tail. Nothing has to be loaded at runtime; `src/palette.ts` holds the sampled colours and `src/surfer.ts` builds the board deck and the paddler from them. The paddler's body is a skinned mesh baked from the MakeHuman base mesh (CC0) into `src/body-data.ts` by `tools/bake-body.py`.
 
 ## Conditions
 
@@ -52,11 +52,12 @@ The start screen (`src/start.ts`) picks the surfer (the face photos in `public/f
 
 ## Code map
 
-- `src/wave.ts`: set scheduler, wave parameters, breaking fronts, height field
+- `src/wave.ts`: set scheduler, wave parameters, breaking fronts, the cross-section of the wave and its lip, height field
 - `src/conditions.ts`: swell angle, current and wind for the session
-- `src/lip.ts`: the pitching lip, landing spray and wind-blown spindrift
-- `src/sea.ts`: the sea mesh (vertex colours for face / deep water / foam)
+- `src/sea.ts`: the sea mesh with the pitching lip and the whitewater (vertex colours for face / deep water / foam)
+- `src/spray.ts`: spray off the lip and the whitewater, wind-blown spindrift
 - `src/surfer.ts`: paddler rig (photo-based board deck, crouched riding pose, paddle)
+- `src/body.ts`, `src/body-data.ts`: the skinned body, its wetsuit, skin and hair materials
 - `src/game.ts`: the four phases, takeoff rules, ride dynamics, camera
 - `src/hud.ts`, `src/settings.ts`: UI; `src/scores.ts`: leaderboard client; `server/index.mjs`: static files + `/api/scores` on SQLite
 - `src/palette.ts`, `src/roster.ts`, `src/looks.ts`: colours, the surfer/spot roster and the face/body/board/paddle options

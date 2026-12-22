@@ -95,6 +95,51 @@ function hexAlpha(hex: string, a: number): string {
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
 }
 
+/** Takes the light of the photo out of it (tints, one bright cheek) so the face takes the light of the scene. */
+function relight(ctx: CanvasRenderingContext2D, skin: string): void {
+  const W = ctx.canvas.width;
+  const H = ctx.canvas.height;
+  const small = document.createElement('canvas');
+  small.width = small.height = 10;
+  const sc = small.getContext('2d')!;
+  sc.imageSmoothingQuality = 'high';
+  sc.drawImage(ctx.canvas, 0, 0, 10, 10);
+  const big = document.createElement('canvas');
+  big.width = W;
+  big.height = H;
+  const bc = big.getContext('2d', { willReadFrequently: true })!;
+  bc.imageSmoothingQuality = 'high';
+  bc.drawImage(small, 0, 0, W, H);
+  bc.fillStyle = skin;
+  const low = bc.getImageData(0, 0, W, H).data;
+  bc.fillRect(0, 0, 1, 1);
+  const tone = bc.getImageData(0, 0, 1, 1).data;
+  const lum = (r: number, g: number, b: number) => 0.3 * r + 0.59 * g + 0.11 * b + 1;
+  const toneL = lum(tone[0], tone[1], tone[2]);
+  const img = ctx.getImageData(0, 0, W, H);
+  const d = img.data;
+  // Washed-out photos get their contrast back: the darkest bits around the eyes should be properly dark.
+  const eyes: number[] = [];
+  for (let y = Math.round(0.28 * H); y < 0.48 * H; y += 2) for (let x = Math.round(0.2 * W); x < 0.8 * W; x += 2) eyes.push(lum(d[(y * W + x) * 4], d[(y * W + x) * 4 + 1], d[(y * W + x) * 4 + 2]) / toneL);
+  eyes.sort((a, b) => a - b);
+  const contrast = Math.min(3, Math.max(1, Math.log(0.25) / Math.log(Math.min(0.95, eyes[Math.floor(0.04 * eyes.length)]))));
+  for (let i = 0; i < d.length; i += 4) {
+    const l = lum(low[i], low[i + 1], low[i + 2]);
+    // Bright areas come down to the skin tone; dark ones (beard, brows) are left mostly alone.
+    const gain = Math.pow(toneL / l, l > toneL ? 0.75 : 0.25);
+    for (let c = 0; c < 3; c++) d[i + c] *= gain * Math.pow((tone[c] + 1) / toneL / ((low[i + c] + 6) / (l + 5)), 0.8);
+    const own = lum(d[i], d[i + 1], d[i + 2]) / toneL;
+    // Brows, eyes and beard keep their weight; above the brows it is plain skin, without the photo's own fringe.
+    const u = Math.abs((i / 4) % W / W - 0.5);
+    const v = i / 4 / W / H;
+    const eye = Math.exp(-(((u - 0.2) / 0.1) ** 4) - ((v - 0.36) / 0.1) ** 4);
+    const deep = (own < 0.8 ? Math.pow(own / 0.8, 0.45) : 1) * Math.pow(Math.min(1, own), (contrast - 1) * eye);
+    const brow = Math.min(1, Math.max(0, (v - 0.13) / 0.14));
+    for (let c = 0; c < 3; c++) d[i + c] = tone[c] + brow * (deep * (d[i + c] + 0.6 * (tone[c] * own - d[i + c])) - tone[c]);
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
 /** Paints the face texture: a photo (mirrored, centre-cropped) or a drawn face using the palette's skin and hair. */
 export function paintFace(ctx: CanvasRenderingContext2D, variant: number, skin: string, hair: string, photo: HTMLImageElement | null): void {
   const W = ctx.canvas.width;
@@ -110,6 +155,7 @@ export function paintFace(ctx: CanvasRenderingContext2D, variant: number, skin: 
     ctx.scale(-1, 1);
     ctx.drawImage(photo, (photo.width - s) / 2, (photo.height - s) / 2, s, s, 0, 0, W, H);
     ctx.restore();
+    relight(ctx, skin);
     return;
   }
   const f = FACES[variant] ?? FACES[0];

@@ -3,7 +3,7 @@ import { Input } from './input';
 import { Sea } from './sea';
 import { SkyDome } from './sky';
 import { Wake } from './wake';
-import { Lips } from './lip';
+import { Spray } from './spray';
 import { SurferRig } from './surfer';
 import { lookKey } from './looks';
 import {
@@ -76,7 +76,7 @@ export class Game {
   readonly input = new Input();
   readonly scheduler: WaveScheduler;
   readonly sea: Sea;
-  private lips: Lips;
+  private spray: Spray;
   private surfPt: SeaPoint = { y: 0, z: 0 };
   rig: SurferRig;
   private rigKey: string;
@@ -139,7 +139,7 @@ export class Game {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, quality === 'high' ? 2 : 1.25));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
-    this.camera = new THREE.PerspectiveCamera(55, 1, 0.1, 400);
+    this.camera = new THREE.PerspectiveCamera(55, 1, 0.15, 1500);
     this.camera.position.copy(this.camPos);
 
     this.hemi = new THREE.HemisphereLight(0xffffff, 0x334455, 1.0);
@@ -150,11 +150,11 @@ export class Game {
     this.scene.add(this.wake.group);
 
     this.sea = new Sea(spot.water, quality);
-    this.scene.add(this.sea.mesh, this.sea.floor, this.sea.beach, this.sea.far);
-    this.lips = new Lips(spot.water, quality);
-    this.scene.add(this.lips.group);
+    this.scene.add(this.sea.mesh, this.sea.floor, this.sea.beach);
+    this.spray = new Spray(spot.water, quality);
+    this.scene.add(this.spray.group);
     this.scheduler = new WaveScheduler(spot, this.conditions);
-    this.lips.setConditions(this.conditions);
+    this.spray.setConditions(this.conditions);
 
     this.rig = new SurferRig(surfer.palette, surfer.look);
     this.rigKey = lookKey(surfer.look);
@@ -210,7 +210,7 @@ export class Game {
     this.spot = spot;
     this.scheduler.spot = spot;
     this.sea.setPalette(spot.water);
-    this.lips.setPalette(spot.water);
+    this.spray.setPalette(spot.water);
     this.wake.setPalette(spot.water);
     this.applyLight();
   }
@@ -254,7 +254,7 @@ export class Game {
     this.sea.patches.clear();
     this.lens.clear();
     this.applyLight();
-    this.lips.setConditions(this.conditions);
+    this.spray.setConditions(this.conditions);
     this.t = 0;
     this.score = 0;
     this.caught = 0;
@@ -313,13 +313,13 @@ export class Game {
 
     const speed = this.phase === 'start' ? 0 : Math.hypot(this.vx, this.vz);
     this.wake.update(this.t, this.x, this.z, this.heading, speed, this.scheduler.waves, this.spot);
-    this.sea.update(this.scheduler.waves, this.t, this.spot, this.wake.points, dt, {
+    this.sea.update(this.scheduler.waves, this.t, this.spot, this.x, this.wake.points, dt, {
       x: this.conditions.current + 0.04 * this.conditions.windX,
       z: 0.04 * this.conditions.windZ,
     });
     this.skyDome.update(this.t);
-    this.lips.update(this.scheduler.waves, this.t, this.spot, dt, this.camPos);
-    if (this.lips.lensHits > 0) this.lens.splash(Math.min(4, this.lips.lensHits));
+    this.spray.update(this.scheduler.waves, this.t, this.spot, this.x, dt, this.camPos);
+    if (this.spray.lensHits > 0) this.lens.splash(Math.min(4, this.spray.lensHits));
     this.placeRig();
     this.updateHints();
     this.updateCamera(dt);
@@ -666,15 +666,18 @@ export class Game {
     const tl = new THREE.Vector3();
     if (this.phase === 'riding' && this.ride) {
       // Chase from behind the board in the wave's frame (travel along the line plus up/down the face),
-      // kept in front of the crest so the lip never hides the surfer.
+      // kept on the flats in front of the whitewater, looking into the face the way surf films are shot.
       const r = this.ride;
       const fx = Math.cos(r.theta) * r.dir;
       const fz = Math.sin(r.theta);
       const g = this.rig.group.position;
-      tp.set(this.x - fx * 7, 0, this.z - fz * 7 + 1.5);
-      tp.z = Math.max(tp.z, crestZAt(r.wave, tp.x, this.t) + 1.2);
-      tp.y = Math.max(g.y + 3, seaHeightAt(this.scheduler.waves, tp.x, tp.z, this.t, this.spot) + 2.2);
-      tl.set(this.x + fx * 3, g.y + 0.8, this.z + fz * 3);
+      tp.set(this.x - fx * 6, 0, this.z - fz * 7 + 1.5);
+      tp.z = Math.max(tp.z, crestZAt(r.wave, tp.x, this.t) + 2.6 + 0.6 * r.wave.length + 0.75 * r.wave.height);
+      tp.y = Math.max(g.y + 1.7, seaHeightAt(this.scheduler.waves, tp.x, tp.z, this.t, this.spot) + 2.2);
+      tl.set(this.x + fx * 2.5, g.y + 0.9, g.z + fz * 3);
+      // Travel with the wave: the smoothing below must not let it catch up from behind.
+      this.camPos.z += r.wave.speed * dt;
+      this.camLook.z += r.wave.speed * dt;
     } else if (this.phase === 'ended' && this.end && this.ride) {
       const d = this.ride.dir;
       tp.set(this.x - d * 13, 6, this.z + 12);
@@ -695,6 +698,8 @@ export class Game {
     this.camSnap = false;
     this.camPos.lerp(tp, k);
     this.camLook.lerp(tl, riding ? 1 - Math.exp(-4 * dt) : k);
+    // A wave going under the camera lifts it rather than swallowing it.
+    this.camPos.y = Math.max(this.camPos.y, seaHeightAt(this.scheduler.waves, this.camPos.x, this.camPos.z, this.t, this.spot) + 0.9);
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
   }
