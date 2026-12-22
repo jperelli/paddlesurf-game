@@ -23,7 +23,7 @@ export type Phase = 'start' | 'waiting' | 'riding' | 'ended';
 
 const HINTS_KEY = 'paddlesurf.hints.v2';
 /** Set once the new steering has been explained. */
-const STEER_KEY = 'paddlesurf.steer.v1';
+const STEER_KEY = 'paddlesurf.steer.v2';
 /** Most fixed steps in one frame; slower machines than that run in slow motion. */
 const MAX_STEPS = 6;
 /** This far (m) inside the lineup with no wave about, R takes the paddler back out. */
@@ -93,10 +93,6 @@ export class Game {
   private pose: Pose;
   private before: Pose;
   private lag = 0;
-  private turnKey = 0;
-  private turnSense: 1 | -1 = 1;
-  /** Time (s) a turn was last held. */
-  private turnedAt = -Infinity;
   /** Settings are open: everything stands still. */
   paused = false;
   end: EndInfo | null = null;
@@ -292,8 +288,8 @@ export class Game {
       localStorage.setItem(STEER_KEY, '1');
       this.hud.flash(tr(
           byTouch()
-            ? 'Stick left or right turns the board, up paddles, POWER paddles hard. Face the beach when the wave comes and match its speed.'
-            : '← → turn the board, ↑ paddles, Space paddles hard. Face the beach when the wave comes and match its speed.',
+            ? 'Stick left or right turns the board to your own left or right, up paddles, POWER paddles hard. Face the beach when the wave comes and match its speed.'
+            : '← → turn the board to your own left or right, ↑ paddles, Space paddles hard. Face the beach when the wave comes and match its speed.',
         ), 11000);
     }
   }
@@ -309,8 +305,6 @@ export class Game {
   }
 
   private toLineup(x: number): void {
-    this.turnKey = 0;
-    this.turnedAt = -Infinity;
     this.sim.toLineup(x);
     this.rig.resetWipeout();
     this.wake.clear();
@@ -387,37 +381,19 @@ export class Game {
 
   private controls(): Controls {
     const input = this.input;
-    if (this.phase !== 'waiting' && this.phase !== 'riding') {
-      this.turnKey = 0;
-      return { turn: 0, fore: 0, power: false };
-    }
-    const key = (input.isDown('ArrowRight') ? 1 : 0) - (input.isDown('ArrowLeft') ? 1 : 0);
-    // Left and right are those of the screen: a board that comes towards the camera turns the other way
-    // round. Settled when a turn begins, and kept while it goes on in taps or with the board sideways.
-    // On a wave it never changes: the key of the way you are going climbs the face, the other goes down.
-    if (this.phase === 'riding' || (key && key !== this.turnKey)) this.turnSense = this.senseNow();
-    if (key) this.turnedAt = this.t;
-    this.turnKey = key;
+    if (this.phase !== 'waiting' && this.phase !== 'riding') return { turn: 0, fore: 0, power: false };
+    // Always the rider's own left and right. Turning with the screen instead would swap the keys whenever
+    // the board comes round to face the camera.
     return {
-      turn: key * this.turnSense,
+      turn: (input.isDown('ArrowRight') ? 1 : 0) - (input.isDown('ArrowLeft') ? 1 : 0),
       fore: (input.isDown('ArrowUp') ? 1 : 0) - (input.isDown('ArrowDown') ? 1 : 0),
       power: input.isDown('Space'),
     };
   }
 
-  /** 1 if the right key turns the board to the right of its rider, -1 if to the left, for a turn that begins now. */
-  private senseNow(): 1 | -1 {
-    if (this.phase === 'riding') return -1;
-    if (this.turnKey || this.t - this.turnedAt < 1) return this.turnSense;
-    const h = this.sim.board.heading;
-    const d = this.camLook.clone().sub(this.camPos);
-    const away = (d.x * Math.sin(h) + d.z * Math.cos(h)) / Math.hypot(d.x, d.z);
-    return Math.abs(away) < 0.25 ? this.turnSense : away < 0 ? -1 : 1;
-  }
-
   /** The key that turns the board to a heading: 1 right, -1 left. */
   private keyTo(heading: number): 1 | -1 {
-    return wrap(heading - this.sim.board.heading) * this.senseNow() > 0 ? -1 : 1;
+    return wrap(heading - this.sim.board.heading) > 0 ? -1 : 1;
   }
 
   /** What just happened, in words. */
@@ -594,14 +570,14 @@ export class Game {
   private tip(): string {
     const { board: b, ride, waves } = this.sim;
     if (ride) {
-      if (Math.abs(b.heading) < 0.5 && ride.time > 0.5 && b.water.r < 0.75) return tr(ride.dir > 0 ? 'Carve along the wave →' : '← Carve along the wave');
-      if (b.water.r > 0.85) return tr(ride.dir > 0 ? '← Too high: turn down the face' : 'Too high: turn down the face →');
-      if (b.water.r < 0.15 && b.water.front) return tr(ride.dir > 0 ? 'Running out of ramp: turn back up →' : '← Running out of ramp: turn back up');
+      if (Math.abs(b.heading) < 0.5 && ride.time > 0.5 && b.water.r < 0.75) return press(this.keyTo(1.2 * ride.dir), 'carve along the wave');
+      if (b.water.r > 0.85) return press(this.keyTo(0), 'too high, turn down the face');
+      if (b.water.r < 0.15 && b.water.front) return press(this.keyTo(2.2 * ride.dir), 'running out of ramp, turn back up');
       return '';
     }
     const o = b.water;
     if (o.wave?.isSet && o.front && o.r > 0.08 && b.z < 20) {
-      if (Math.abs(wrap(b.pushDir - b.heading)) > 0.6) return pointed(tr('Point the board where the wave pushes'), this.keyTo(b.pushDir));
+      if (Math.abs(wrap(b.pushDir - b.heading)) > 0.6) return press(this.keyTo(b.pushDir), 'point the board where the wave pushes');
       if (b.vz < o.c) return tr('It is pushing you: keep paddling');
       return '';
     }
@@ -617,7 +593,7 @@ export class Game {
       if (Math.abs(dx) < 7) return '';
       return tr(dx > 0 ? 'It will peak {n} m to the right →' : '← It will peak {n} m to the left', { n: Math.round(Math.abs(dx)) });
     }
-    if (Math.abs(b.heading) > 0.5) return pointed(tr('Here it comes: turn to face the beach'), this.keyTo(0));
+    if (Math.abs(b.heading) > 0.5) return press(this.keyTo(0), 'here it comes, turn to face the beach');
     return eta < 3.2 ? tr(byTouch() ? 'Paddle hard: hold POWER' : 'Paddle hard: hold Space') : '';
   }
 
@@ -686,8 +662,9 @@ export class Game {
   }
 }
 
-const pointed = (text: string, key: 1 | -1) => (key > 0 ? `${text} →` : `← ${text}`);
 const byTouch = () => document.body.classList.contains('touch-device');
+/** What to do and the key for it. */
+const press = (key: 1 | -1, what: string) => tr(byTouch() ? 'Stick {k}: {what}' : 'Press {k}: {what}', { k: key > 0 ? '→' : '←', what: tr(what) });
 
 const END_WORDS: Record<EndReason, string> = {
   pearl: 'The nose dug in. Weight back on a steep drop.',

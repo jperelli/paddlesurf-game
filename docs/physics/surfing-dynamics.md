@@ -247,7 +247,7 @@ One meaning everywhere, because no moment remains when paddling "becomes" riding
 - Stick plus button gives every combination. Require 80 ms of direction before the blade changes mode, against accidental brakes on diagonals.
 - Facing the beach, +x is the rider's *left*, so → turns toward −x.
 - Today arrows move a waiting surfer in fixed directions. Steering is new, so the first session needs a hint.
-- As built: while waiting, left and right are those of the screen and stay put while a turn goes on. On a wave the arrow of the direction of travel climbs the face and the other goes down, for the whole ride.
+- As built: left and right are always the rider's own, waiting and riding. Turning with the screen was tried and swapped the keys whenever the board came round to face the camera.
 
 ### S4. Ways a ride ends
 
