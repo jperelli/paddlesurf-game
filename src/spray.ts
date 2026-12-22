@@ -1,12 +1,11 @@
 import * as THREE from 'three';
-import type { Quality } from './quality';
-import { crestZ, lipSection, newColumn, waveColumn, waveSection, type SeaPoint, type SpotConfig, type Wave } from './wave';
+import type { Detail } from './quality';
+import { lipSection, newColumn, waveColumn, waveSection, type SeaPoint, type Wave } from './wave';
 import type { WaterPalette } from './palette';
 import type { Conditions } from './conditions';
 
-const SPRAY_N = 3000;
-const MIST_N = 2600;
-const PUFF_N = 2200;
+/** Darts thrown along each crest per second, for a pool of 3000 drops. */
+const DARTS = 2600;
 /** Only the water this close (m) to the surfer throws spray. */
 const NEAR = 34;
 
@@ -150,14 +149,16 @@ export class Spray {
   private wind = { x: 0, z: 0 };
   private acc = 0;
   private readonly rate: number;
+  /** Share of the spray that is born at all; the frame rate keeper turns it down. */
+  density = 1;
   private readonly col = newColumn();
   private readonly pt: SeaPoint = { y: 0, z: 0 };
 
-  constructor(palette: WaterPalette, quality: Quality = 'high') {
-    this.rate = quality === 'low' ? 0.4 : 1;
-    this.drops = new SprayPool(SPRAY_N * this.rate, 2.8, 0.9);
-    this.mist = new SprayPool(MIST_N * this.rate, 1.8, 0.6);
-    this.puffs = new SprayPool(PUFF_N * this.rate, 1, 0.75, true);
+  constructor(palette: WaterPalette, detail: Detail) {
+    this.rate = detail.drops / 3000;
+    this.drops = new SprayPool(detail.drops, 2.8, 0.9);
+    this.mist = new SprayPool(detail.mist, 1.8, 0.6);
+    this.puffs = new SprayPool(detail.puffs, 1, 0.75, true);
     this.group.add(this.puffs.points, this.drops.points, this.mist.points);
     this.setPalette(palette);
   }
@@ -174,24 +175,24 @@ export class Spray {
   /** Droplets that hit the camera this frame (for the lens). */
   lensHits = 0;
 
-  update(waves: Wave[], t: number, spot: SpotConfig, focusX: number, dt: number, cam: THREE.Vector3 | null = null): void {
+  update(waves: Wave[], focusX: number, dt: number, cam: THREE.Vector3 | null = null): void {
     const { col: c, pt, wind } = this;
     const rnd = (k: number) => (Math.random() - 0.5) * k;
     const blow = Math.min(1, Math.hypot(wind.x, wind.z) / 5);
     // Throw darts along each crest; what the wave is doing there decides what comes off it.
-    this.acc = Math.min(100, this.acc + 2600 * this.rate * dt);
+    this.acc = Math.min(300, this.acc + DARTS * this.rate * this.density * dt);
     const darts = Math.floor(this.acc);
     this.acc -= darts;
     for (const w of waves) {
-      if (!w.isSet || crestZ(w, t) < w.breakZ - 12) continue;
+      if (!w.isSet || !w.sigma.some((k) => k > 0.5)) continue;
       for (let i = 0; i < darts; i++) {
         const x = focusX + rnd(2 * NEAR);
-        waveColumn(w, x, t, spot, c);
+        waveColumn(w, x, c);
         const { amp } = c;
         if (amp < 0.3) continue;
         const up = Math.sqrt(9 * amp);
-        const crest = c.cz + amp * (0.55 * c.steep + 0.45 * c.wall);
-        if (c.wall > 0.4) {
+        const crest = c.cz + c.D * c.m;
+        if (c.foam > 0.4) {
           // Older whitewater rolls on more quietly.
           const fresh = Math.exp(-c.age / 3.5);
           if (Math.random() > (0.15 + 0.85 * fresh) * Math.min(1, amp)) continue;
@@ -201,21 +202,21 @@ export class Spray {
           const z = c.cz + d + pt.z;
           const y = pt.y;
           if (Math.random() < 0.6) {
-            this.puffs.emit(x, y, z, rnd(1.2), up * (0.25 + 0.65 * fresh * Math.random()), w.speed * (0.9 + 0.45 * Math.random()), 0.6 + 0.7 * Math.random(), (0.5 + 0.7 * Math.random()) * (0.3 + 0.7 * amp) * (0.6 + 0.5 * fresh));
+            this.puffs.emit(x, y, z, rnd(1.2), up * (0.25 + 0.65 * fresh * Math.random()), c.c * (0.9 + 0.45 * Math.random()), 0.6 + 0.7 * Math.random(), (0.5 + 0.7 * Math.random()) * (0.3 + 0.7 * amp) * (0.6 + 0.5 * fresh));
           } else {
-            this.drops.emit(x, y + 0.1, z, rnd(2), up * (0.3 + 0.9 * fresh * Math.random()), w.speed * (0.9 + 0.5 * Math.random()), 0.5 + 0.7 * Math.random(), 0.6 + 0.9 * Math.random());
+            this.drops.emit(x, y + 0.1, z, rnd(2), up * (0.3 + 0.9 * fresh * Math.random()), c.c * (0.9 + 0.5 * Math.random()), 0.5 + 0.7 * Math.random(), 0.6 + 0.9 * Math.random());
           }
         } else if (c.thrown > 0.35 && c.reach > 0) {
           const landing = c.thrown > 0.95;
           lipSection(c, 1, false, pt);
           const y = Math.max(0.1, amp + pt.y);
           const z = crest + pt.z;
-          if (landing && Math.random() < 0.5) this.puffs.emit(x, y, z, rnd(1.5), up * (0.3 + 0.9 * Math.random()), w.speed * (0.9 + 0.4 * Math.random()), 0.6 + 0.6 * Math.random(), (0.5 + 0.7 * Math.random()) * (0.3 + 0.6 * amp));
-          else this.drops.emit(x, y, z + rnd(0.3), rnd(1), landing ? 1.3 * up * Math.random() : 0.5 * Math.random(), w.speed * (0.9 + 0.2 * Math.random()), 0.4 + 0.5 * Math.random(), 0.5 + 0.8 * Math.random());
+          if (landing && Math.random() < 0.5) this.puffs.emit(x, y, z, rnd(1.5), up * (0.3 + 0.9 * Math.random()), c.c * (0.9 + 0.4 * Math.random()), 0.6 + 0.6 * Math.random(), (0.5 + 0.7 * Math.random()) * (0.3 + 0.6 * amp));
+          else this.drops.emit(x, y, z + rnd(0.3), rnd(1), landing ? 1.3 * up * Math.random() : 0.5 * Math.random(), c.c * (0.9 + 0.2 * Math.random()), 0.4 + 0.5 * Math.random(), 0.5 + 0.8 * Math.random());
         }
         // Spindrift: a plume torn off the crest of a wave that is standing up, carried by the wind.
-        if (blow > 0.2 && c.steep > 0.35 && c.wall < 0.5 && Math.random() < 0.6 * blow * c.steep) {
-          this.mist.emit(x, amp + 0.05 + 0.2 * Math.random(), crest, wind.x * 0.7 + rnd(1), (1 + 0.55 * up * Math.random()) * c.steep, w.speed * 0.6 + wind.z * 0.5 + rnd(1), 0.9 + 0.9 * Math.random(), 0.6 + 0.8 * Math.random());
+        if (blow > 0.2 && c.steep > 0.35 && c.foam < 0.5 && Math.random() < 0.6 * blow * c.steep) {
+          this.mist.emit(x, amp + 0.05 + 0.2 * Math.random(), crest, wind.x * 0.7 + rnd(1), (1 + 0.55 * up * Math.random()) * c.steep, c.c * 0.6 + wind.z * 0.5 + rnd(1), 0.9 + 0.9 * Math.random(), 0.6 + 0.8 * Math.random());
         }
       }
     }

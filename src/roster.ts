@@ -31,7 +31,7 @@ export interface Roster {
   spotIndex: number;
 }
 
-const KEY = 'paddlesurf.roster.v8';
+const KEY = 'paddlesurf.roster.v9';
 
 export function defaultRoster(): Roster {
   return {
@@ -48,10 +48,11 @@ export function defaultRoster(): Roster {
         name: 'San Clemente del Tuyú',
         minHeight: 0.9,
         maxHeight: 1.3,
-        peelSpeed: 3.0,
+        profile: [[-96, 3.2], [-50, 1.95], [-24, 1.0], [10, 0.8], [52, 0.15]],
+        period: 9,
+        peelAngle: 57,
         sectionChance: 0.35,
         peakRange: 22,
-        waveSpeed: 5.5,
         rightOnly: 0.2,
         leftOnly: 0.2,
         lullMin: 3,
@@ -65,10 +66,11 @@ export function defaultRoster(): Roster {
         name: 'Chicama, Peru',
         minHeight: 1.8,
         maxHeight: 2.6,
-        peelSpeed: 3.4,
+        profile: [[-160, 5.5], [-115, 3.7], [-80, 2.2], [52, 0.3]],
+        period: 16,
+        peelAngle: 61,
         sectionChance: 0.15,
         peakRange: 25,
-        waveSpeed: 6,
         rightOnly: 1,
         leftOnly: 0,
         lullMin: 1,
@@ -84,10 +86,11 @@ export function defaultRoster(): Roster {
         name: 'Praia do Rosa, Brazil',
         minHeight: 1.2,
         maxHeight: 2.0,
-        peelSpeed: 3.8,
+        profile: [[-110, 4.4], [-62, 2.9], [-40, 1.5], [8, 1.0], [52, 0.15]],
+        period: 11,
+        peelAngle: 55,
         sectionChance: 0.45,
         peakRange: 30,
-        waveSpeed: 6,
         rightOnly: 0.3,
         leftOnly: 0.4,
         lullMin: 3,
@@ -103,10 +106,11 @@ export function defaultRoster(): Roster {
         name: 'Nazaré, Portugal',
         minHeight: 5,
         maxHeight: 8,
-        peelSpeed: 5.5,
+        profile: [[-190, 17], [-140, 11], [-112, 6], [52, 0.4]],
+        period: 16,
+        peelAngle: 59,
         sectionChance: 0.3,
         peakRange: 35,
-        waveSpeed: 9,
         rightOnly: 0.5,
         leftOnly: 0.15,
         lullMin: 2,
@@ -117,14 +121,15 @@ export function defaultRoster(): Roster {
         photo: 'spots/nazare.jpg',
       },
       {
-        // Mediterranean beach break: knee-to-waist-high windswell, slow and crumbly, closes out a lot.
+        // Mediterranean beach break: waist-high windswell, slow and crumbly, closes out a lot.
         name: 'Castelldefels, Spain',
-        minHeight: 0.55,
-        maxHeight: 0.8,
-        peelSpeed: 2.4,
+        minHeight: 0.7,
+        maxHeight: 1,
+        profile: [[-96, 2.4], [-50, 1.5], [-28, 0.75], [-8, 0.8], [52, 0.12]],
+        period: 6,
+        peelAngle: 57,
         sectionChance: 0.5,
         peakRange: 18,
-        waveSpeed: 4.5,
         rightOnly: 0.3,
         leftOnly: 0.3,
         lullMin: 4,

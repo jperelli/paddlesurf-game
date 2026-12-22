@@ -1,29 +1,37 @@
-import type { EndReason } from './game';
+import type { Gauges } from './game';
+import { WIPEOUTS, type EndReason } from './sim';
+import type { Cause } from './board';
 import { Leaderboard, loadPlayerName, savePlayerName, submitScore, type RunResult } from './scores';
 import { t } from './i18n';
 
 const END_TITLES: Record<EndReason, string> = {
-  peak: 'Wipeout at the peak',
-  closeout: 'Closed out',
-  caught: 'Caught by the foam',
-  railed: 'Caught a rail',
+  pearl: 'Nose dive',
+  rail: 'Caught a rail',
+  lip: 'Hit by the lip',
+  balance: 'Lost your balance',
   overback: 'Over the back',
   faded: 'Ride complete',
-  outran: 'Outran the wave',
+  shore: 'Rode it to the shore',
+};
+
+/** What is about to throw the rider off, and its sign: nose down, board on its rail, lip overhead, a body tipping. */
+const RISKS: Record<Cause, { name: string; path: string }> = {
+  pearl: { name: 'Nose', path: 'M4 6 L18 15 M18 15 l-1 -6 M18 15 l-6 1' },
+  rail: { name: 'Rail', path: 'M6 17 L17 5 M3 19 H20' },
+  lip: { name: 'Lip', path: 'M3 19 C3 5 14 2 19 9 C15 7 12 9 12 12' },
+  balance: { name: 'Balance', path: 'M9 19 L14 8 M15.5 5 a1.6 1.6 0 1 0 0.1 0 M5 19 H18' },
 };
 
 export interface HudState {
   phase: string;
   fatigue: number;
-  stance: number;
-  carve: number;
-  edge: number;
   score: number;
   caught: number;
   setLabel: string;
   surfer: string;
   spot: string;
   ridePoints: number;
+  gauges: Gauges;
 }
 
 export class Hud {
@@ -32,8 +40,21 @@ export class Hud {
   private setEl: HTMLElement;
   private msgEl: HTMLElement;
   private fatigueBar: HTMLElement;
-  private trimKnob: HTMLElement;
-  private carveBar: HTMLElement;
+  private gaugesEl: HTMLElement;
+  private speedEl: HTMLElement;
+  private speedOk: HTMLElement;
+  private speedZero: HTMLElement;
+  private speedNeedle: HTMLElement;
+  private speedText: [HTMLElement, HTMLElement, HTMLElement];
+  private riskEl: HTMLElement;
+  private riskText: HTMLElement;
+  private riskPath: SVGPathElement;
+  private rampEl: HTMLElement;
+  private rampDot: HTMLElement;
+  private tipEl: HTMLElement;
+  private shownCause: Cause | null = null;
+  private risk = 0;
+  private lastT = 0;
   private scoreEl: HTMLElement;
   private caughtEl: HTMLElement;
   private rideEl: HTMLElement;
@@ -60,29 +81,45 @@ export class Hud {
         <div id="hud-set" class="set"></div>
         <div class="label">${t('Tiredness')}</div>
         <div class="bar"><div id="hud-fatigue" class="fill"></div></div>
-        <div class="row stance-row"><span class="label">${t('Lean')}</span>
-          <span class="trim"><i id="hud-trim" class="knob"></i></span>
-          <span class="label small">${t('tail · nose')}</span></div>
-        <div class="row stance-row"><span class="label">${t('Carve')}</span>
-          <span class="bar carve"><span id="hud-carve" class="fill"></span><i class="limit"></i></span></div>
         <div class="row"><span>${t('Score')} <b id="hud-score">0</b></span><span>${t('Waves')} <b id="hud-caught">0</b></span><span id="hud-ride"></span></div>
       </div>
       <div id="hud-msg" class="msg"></div>
+      <div id="hud-gauges" class="gauges hidden">
+        <div class="gauge-row">
+          <div id="hud-risk" class="risk"><svg viewBox="0 0 23 23"><path d=""/></svg><span></span></div>
+          <div id="hud-speed" class="speed">
+            <div class="scale"><i class="ok"></i><i class="zero"></i><i class="needle"></i></div>
+            <div class="ends"><span></span><b></b><span></span></div>
+          </div>
+        </div>
+      </div>
+      <div id="hud-tip" class="tip"></div>
+      <div id="hud-ramp" class="ramp hidden"><i></i><span>${t('Crest')}</span><span>${t('Trough')}</span></div>
       <div id="hud-end" class="card hidden"></div>
       <div id="hud-board" class="card board-card hidden">
         <div class="row board-head"><h2>${t('High scores')}</h2><button id="hud-board-close" class="mini">${t('Close')}</button></div>
         <p class="small">${t('Best runs: waves and points in one session without falling.')}</p>
         <div id="hud-board-list"></div>
       </div>
-      <div class="panel bottom controls keyboard-only">${t('←→ paddle / carve (hold to lean harder) · ↑↓ paddle / lean nose or tail · Space paddle · H hints · Esc settings')}</div>
+      <div class="panel bottom controls keyboard-only">${t('←→ turn · ↑ paddle / weight forward · ↓ weight back · Space paddle hard · Space+↓ brake · H hints · Esc settings')}</div>
     `;
     const q = (id: string) => root.querySelector<HTMLElement>(id)!;
     this.phaseEl = q('#hud-phase');
     this.setEl = q('#hud-set');
     this.msgEl = q('#hud-msg');
     this.fatigueBar = q('#hud-fatigue');
-    this.trimKnob = root.querySelector('#hud-trim')!;
-    this.carveBar = root.querySelector('#hud-carve')!;
+    this.gaugesEl = q('#hud-gauges');
+    this.speedEl = q('#hud-speed');
+    this.speedOk = q('#hud-speed .ok');
+    this.speedZero = q('#hud-speed .zero');
+    this.speedNeedle = q('#hud-speed .needle');
+    this.speedText = [...root.querySelectorAll<HTMLElement>('#hud-speed .ends > *')] as [HTMLElement, HTMLElement, HTMLElement];
+    this.riskEl = q('#hud-risk');
+    this.riskText = q('#hud-risk span');
+    this.riskPath = root.querySelector<SVGPathElement>('#hud-risk path')!;
+    this.rampEl = q('#hud-ramp');
+    this.rampDot = q('#hud-ramp i');
+    this.tipEl = q('#hud-tip');
     this.scoreEl = q('#hud-score');
     this.caughtEl = q('#hud-caught');
     this.rideEl = q('#hud-ride');
@@ -120,16 +157,57 @@ export class Hud {
     this.setEl.textContent = s.setLabel;
     this.fatigueBar.style.width = `${Math.round(s.fatigue * 100)}%`;
     this.fatigueBar.classList.toggle('hot', s.fatigue > 0.7);
-    this.trimKnob.style.left = `${Math.round(50 + 50 * s.stance)}%`;
-    this.carveBar.style.width = `${Math.round(s.carve * 100)}%`;
-    this.carveBar.classList.toggle('hot', s.edge > 0.05);
-    this.carveBar.style.opacity = String(0.6 + 0.4 * s.edge);
+    this.showGauges(s.gauges, now);
     this.scoreEl.textContent = String(s.score);
     this.caughtEl.textContent = String(s.caught);
     this.rideEl.textContent = s.phase === 'riding' ? `+${Math.round(s.ridePoints * 10)}` : '';
     if (this.msgTimer && now > this.msgTimer) {
       this.msgEl.classList.remove('show');
       this.msgTimer = 0;
+    }
+  }
+
+  /** How fast against the wave, how high on it, how near a fall. Shape and words say the same as the colours. */
+  private showGauges(g: Gauges, now: number): void {
+    const dt = Math.min(0.1, (now - this.lastT) / 1000);
+    this.lastT = now;
+    document.body.classList.toggle('can-return', g.canReturn);
+    this.gaugesEl.classList.toggle('hidden', !g.risk);
+    this.rampEl.classList.toggle('hidden', !g.ramp);
+    this.tipEl.textContent = g.tip;
+    const s = g.speed;
+    this.speedEl.classList.toggle('off', !s);
+    if (s) {
+      const at = (v: number) => 100 * Math.min(1, Math.max(0, (v - s.lo) / (s.hi - s.lo)));
+      this.speedOk.style.left = `${at(s.okLo)}%`;
+      this.speedOk.style.width = `${at(s.okHi) - at(s.okLo)}%`;
+      this.speedZero.style.left = `${at(0)}%`;
+      this.speedNeedle.style.left = `${at(s.v)}%`;
+      const [lo, mid, hi] = this.speedText;
+      const state = s.v < s.okLo ? 'slow' : s.v > s.okHi ? 'fast' : 'good';
+      this.speedEl.dataset.state = state;
+      lo.textContent = t(s.edge ? 'foam behind' : 'too slow');
+      hi.textContent = t(s.edge ? 'too far ahead' : 'too fast');
+      // A section closing out runs faster than any board: past the end of the scale the number says no more.
+      const kmh = Math.min(20, Math.max(-20, Math.round(3.6 * s.v)));
+      mid.textContent = `${kmh > 0 ? '+' : ''}${kmh} km/h`;
+    }
+    const r = g.risk;
+    if (r) {
+      // Up at once, down slowly, or it flickers with every ripple.
+      const was = this.risk;
+      this.risk = Math.max(r.max, this.risk - 1.2 * dt);
+      const level = this.risk > 0.7 ? 'bad' : this.risk > 0.35 ? 'warn' : 'safe';
+      if (r.max >= this.risk || !this.shownCause) this.shownCause = r.cause;
+      this.riskEl.dataset.level = level;
+      this.riskEl.style.setProperty('--risk', `${Math.round(100 * this.risk)}%`);
+      this.riskText.textContent = level === 'safe' ? t('Safe') : t(RISKS[this.shownCause].name);
+      this.riskPath.setAttribute('d', level === 'safe' ? 'M4 12 l5 5 L19 6' : RISKS[this.shownCause].path);
+      if (was <= 0.7 && this.risk > 0.7 && document.body.classList.contains('touch-device')) navigator.vibrate?.(30);
+    } else this.risk = 0;
+    if (g.ramp) {
+      this.rampEl.style.setProperty('--low', `${Math.round(100 * Math.min(0.67, g.ramp.low))}%`);
+      this.rampDot.style.bottom = `${Math.round(100 * Math.min(1, g.ramp.r))}%`;
     }
   }
 
@@ -141,7 +219,7 @@ export class Hud {
 
   /** Wave-over card. A wipeout ends the run: `run` carries its totals and the card asks for a name for the leaderboard. */
   showEnd(reason: EndReason, points: number, rideTime: number, run: RunResult | null): void {
-    const wipe = reason === 'peak' || reason === 'closeout' || reason === 'caught' || reason === 'railed';
+    const wipe = WIPEOUTS.includes(reason);
     this.endCard.innerHTML = `
       <h2 class="${wipe ? 'bad' : 'good'}">${t(END_TITLES[reason])}</h2>
       <p>${rideTime > 0 ? t('Ride {s} s · ', { s: rideTime.toFixed(1) }) : ''}<b>+${points}</b> ${t('points')}</p>`;

@@ -123,7 +123,7 @@ export class SkyDome {
   private envScene = new THREE.Scene();
   private envTarget: THREE.WebGLRenderTarget | null = null;
 
-  constructor(renderer: THREE.WebGLRenderer) {
+  constructor(renderer: THREE.WebGLRenderer, cloudSize = 512) {
     this.pmrem = new THREE.PMREMGenerator(renderer);
     this.setHour(12.5);
 
@@ -146,7 +146,7 @@ export class SkyDome {
 
     this.cloudMat = new THREE.ShaderMaterial({
       uniforms: {
-        uMap: { value: cloudTexture() },
+        uMap: { value: cloudTexture(cloudSize) },
         uColor: { value: new THREE.Color(0xffffff) },
         uShade: { value: new THREE.Color(0x9aa3ad) },
         uHorizon: { value: this.horizon },
@@ -206,9 +206,11 @@ export class SkyDome {
 
     this.envScene.add(this.dome);
     this.envTarget?.dispose();
-    this.envTarget = this.pmrem.fromScene(this.envScene);
+    this.envTarget = this.pmrem.fromScene(this.envScene, 0, 0.1, 1000);
     scene.add(this.dome, this.clouds);
     scene.environment = this.envTarget.texture;
+    // Half strength: the water keeps its own colour under the reflected sky.
+    scene.environmentIntensity = 0.5;
     scene.background = null;
     scene.fog = new THREE.Fog(this.horizon, 90, 1300);
   }

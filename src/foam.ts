@@ -1,14 +1,19 @@
 // Foam left behind by broken waves: a coarse scalar field that fades over ~20 s and is carried by
-// the current and the wind (semi-Lagrangian advection on a 2 m grid).
+// the current and the wind (semi-Lagrangian advection on a 2 m grid). The water shader reads it as a
+// texture.
+
+import * as THREE from 'three';
 
 export const FOAM_LIFE = 20;
 
 export class FoamField {
   private readonly cell: number;
-  private readonly x0: number;
-  private readonly z0: number;
-  private readonly nx: number;
-  private readonly nz: number;
+  readonly x0: number;
+  readonly z0: number;
+  readonly nx: number;
+  readonly nz: number;
+  readonly texture: THREE.DataTexture;
+  private readonly bytes: Uint8Array<ArrayBuffer>;
   private a: Float32Array;
   private b: Float32Array;
 
@@ -20,6 +25,16 @@ export class FoamField {
     this.nz = Math.ceil((z1 - z0) / cell) + 1;
     this.a = new Float32Array(this.nx * this.nz);
     this.b = new Float32Array(this.nx * this.nz);
+    this.bytes = new Uint8Array(this.nx * this.nz);
+    this.texture = new THREE.DataTexture(this.bytes, this.nx, this.nz, THREE.RedFormat);
+    this.texture.magFilter = this.texture.minFilter = THREE.LinearFilter;
+    this.texture.unpackAlignment = 1;
+    this.texture.needsUpdate = true;
+  }
+
+  upload(): void {
+    for (let k = 0; k < this.bytes.length; k++) this.bytes[k] = 255 * this.a[k];
+    this.texture.needsUpdate = true;
   }
 
   clear(): void {
@@ -32,22 +47,6 @@ export class FoamField {
     if (i < 0 || j < 0 || i >= this.nx || j >= this.nz) return;
     const k = j * this.nx + i;
     this.a[k] = Math.min(1, this.a[k] + amount);
-  }
-
-  /** Bilinear sample of the field at world (x, z). */
-  sample(x: number, z: number): number {
-    const u = (x - this.x0) / this.cell;
-    const v = (z - this.z0) / this.cell;
-    const i = Math.floor(u);
-    const j = Math.floor(v);
-    if (i < 0 || j < 0 || i >= this.nx - 1 || j >= this.nz - 1) return 0;
-    const fu = u - i;
-    const fv = v - j;
-    const a = this.a;
-    const k = j * this.nx + i;
-    const top = a[k] * (1 - fu) + a[k + 1] * fu;
-    const bot = a[k + this.nx] * (1 - fu) + a[k + this.nx + 1] * fu;
-    return top * (1 - fv) + bot * fv;
   }
 
   /** Fade and drift the whole field by (vx, vz) m/s. */

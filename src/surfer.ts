@@ -422,6 +422,9 @@ export class SurferRig {
     bone.quaternion.copy(q);
   }
 
+  /** Seconds since the last pose, so the body moves alike at every frame rate. */
+  dt = 1 / 60;
+
   /** Rest offset from one joint to another, on the given side. */
   private offset(from: THREE.Vector3, to: THREE.Vector3, side: 1 | -1, out: THREE.Vector3): THREE.Vector3 {
     out.subVectors(to, from);
@@ -441,7 +444,8 @@ export class SurferRig {
    */
   pose(stance: number, strokePhase: number, crouch: number, side: 1 | -1, lookYaw = 0, lookPitch = 0, turn = 0, idle = 0): void {
     const riding = strokePhase === 0 && crouch > 0;
-    const k = 0.18;
+    const k = 1 - Math.exp(-11.9 * this.dt);
+    const kHead = 1 - Math.exp(-7.7 * this.dt);
     this.body.position.z = approach(this.body.position.z, stance * 0.45, k);
     const rag = this.ragdoll;
     const ra = this.ragT;
@@ -530,8 +534,8 @@ export class SurferRig {
     // Head: eyes on the wave, within what a neck can do; the neck takes up half of the turn.
     const wantYaw = rag > 0 ? 0.5 * Math.sin(1.7 * ra) : THREE.MathUtils.clamp(wrapAngle(lookYaw - this.yaw), -1.25, 1.25);
     const wantPitch = rag > 0 ? -0.5 * rag : -0.02 - 0.1 * crouch + lookPitch;
-    this.headYaw = approach(this.headYaw, wantYaw, 0.12);
-    this.headPitch = approach(this.headPitch, wantPitch, 0.12);
+    this.headYaw = approach(this.headYaw, wantYaw, kHead);
+    this.headPitch = approach(this.headPitch, wantPitch, kHead);
     const qHead = _q.head.setFromEuler(_e.set(this.headPitch, this.headYaw + 0.6 * this.twist, 0, 'YXZ'));
     const qNeck = _q.neck.copy(qChest).slerp(qHead, 0.5);
     this.setBone('neck', 1, neck, qNeck);

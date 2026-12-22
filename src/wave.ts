@@ -1,59 +1,55 @@
-// Wave model: sets, peak/pockets, breaking fronts and the height field the sea mesh samples.
+// Wave model. Each wave is a crest line cut into 2 m columns; every column carries its height, runs at
+// the speed the depth gives it, shoals, breaks and rolls on as whitewater. The cross-section that the
+// sea mesh draws and the surface the board rides on are the same curve, with the velocity of the water
+// on it. See docs/physics/wave-body.md. Nothing in here may depend on the graphics quality.
 
+import { Bed, BEACH_Z, MIN_DEPTH, SHORE_Z, type Profile } from './bed';
 import { rollHollow, tideShift, type Conditions, type SecondSwell } from './conditions';
-import { random } from './rng';
+import { fork } from './rng';
 import { t } from './i18n';
 
-/** Which way a wave peels: 0 = A-frame (both pockets), 1 = rights only (+x), -1 = lefts only (-x). */
+export { BEACH_Z, SHORE_Z } from './bed';
+
+export const G = 9.81;
+/** Fixed simulation step (s). */
+export const STEP = 1 / 60;
+
+/** The crest line: first column, spacing (m) and number of columns. */
+export const X0 = -120;
+export const DX = 2;
+export const COLS = 121;
+/** A wave breaks when its height reaches this share of the depth. */
+const GAMMA = 0.78;
+const GAMMA_STABLE = 0.4;
+const K_DECAY = 0.15;
+/** Whitewater this small for its depth stops tumbling and goes green again. */
+const REFORM_R = 0.42;
+/** Smoothing along the crest (m²/s), standing in for diffraction. */
+const SMOOTH_Z = 1;
+const SMOOTH_H = 0.5;
+/** Past here the last of the wave runs up the sand. */
+const RUNUP_Z = 44;
+/** Peel lines close up towards the shore: everything breaks in the end. */
+const CLOSE_Z0 = 6;
+const CLOSE_Z1 = 44;
+/** tan(peel angle) of a stretch that breaks nearly at once. */
+const SECTION_TAN = 0.15;
+
+export const SMALL_WAVE_MAX = 0.5;
+
+/** Which way a wave peels: 0 = A-frame (both pockets), 1 = towards +x only, -1 = towards -x only. */
 export type Peel = 0 | 1 | -1;
-
-export interface BreakFront {
-  x: number;
-  startT: number;
-  /** 0 breaks both ways from x; ±1 peels one way, everything behind it is whitewater. */
-  dir: Peel;
-}
-
-/** A deep stretch where the wave backs off, goes green again and re-breaks past it. */
-export interface Reform {
-  z0: number;
-  z1: number;
-}
-
-export interface Wave {
-  id: number;
-  height: number;
-  peakX: number;
-  z0: number;
-  t0: number;
-  speed: number;
-  length: number;
-  shoulderWidth: number;
-  isSet: boolean;
-  setIndex: number;
-  setSize: number;
-  fronts: BreakFront[];
-  nextSectionT: number;
-  passedSurfer: boolean;
-  peel: Peel;
-  /** Crest rotation about the peak (radians): the crest at x sits at crestZ + tan(angle) * (x - peakX). */
-  angle: number;
-  /** Where this wave starts breaking and where it fades: BREAK_Z / FADE_Z shifted by the tide. */
-  breakZ: number;
-  fadeZ: number;
-  /** 0.3 = crumbly spilling wave, 1 = hollow plunging wave. */
-  hollow: number;
-  reform: Reform | null;
-}
 
 export interface SpotConfig {
   name: string;
   minHeight: number;
   maxHeight: number;
-  peelSpeed: number;
+  /** Sea floor (z, depth), swell period (s) and peel angle (degrees; 90 = slowest). */
+  profile: Profile;
+  period: number;
+  peelAngle: number;
   sectionChance: number;
   peakRange: number;
-  waveSpeed: number;
   /** Share of set waves that peel only right / only left; the rest are A-frames. */
   rightOnly: number;
   leftOnly: number;
@@ -64,261 +60,288 @@ export interface SpotConfig {
   setMax: number;
 }
 
-export const SPAWN_Z = -80;
-export const BREAK_Z = -16;
-export const FADE_Z = 28;
-export const SHORE_Z = 52;
-export const BEACH_Z = 58;
-export const SMALL_WAVE_MAX = 0.5;
-/** Width (m) of the hollow stretch next to the whitewater: the pocket. */
-const CURL_WIDTH = 9;
-/** How much a face that is standing up rises above the swell height: the lip stands tall at the pocket. */
-const LIP_LIFT = 0.35;
+export interface Wave {
+  id: number;
+  /** Height at which the peak breaks (m). */
+  height: number;
+  peakX: number;
+  isSet: boolean;
+  setIndex: number;
+  setSize: number;
+  peel: Peel;
+  /** 0 = crumbly spilling wave, 1 = hollow plunging wave. */
+  q: number;
+  /** Water added by the tide (m), fixed when the wave is born. */
+  tide: number;
+  /** Seconds the drawn (or sampled) state runs behind the simulated one. */
+  lag: number;
+  passed: boolean;
+  /** Per column: base line of the crest (z), height, seconds since breaking (negative: until), whitewater. */
+  zb: Float64Array;
+  H: Float64Array;
+  age: Float64Array;
+  foam: Float64Array;
+  broken: Uint8Array;
+  /** Columns that still wait for the peel line; whitewater that reformed breaks wherever it gets shallow. */
+  peeling: Uint8Array;
+  Hb: Float64Array;
+  /** How much later (m of travel) each column breaks than the peak. */
+  off: Float64Array;
+  /** Shape of each column's cross-section, from the state above. */
+  c: Float64Array;
+  kf: Float64Array;
+  kb: Float64Array;
+  D: Float64Array;
+  J: Float64Array;
+  sigma: Float64Array;
+  dip: Float64Array;
+}
 
 export interface SeaPoint {
   y: number;
   z: number;
 }
 
-function smoothstep(a: number, b: number, x: number): number {
+export function smoothstep(a: number, b: number, x: number): number {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
 }
 
-let swell2: SecondSwell | null = null;
-
-export function setSecondSwell(s: SecondSwell | null): void {
-  swell2 = s;
+/** sech²(x) without transcendental functions, so every browser gets the same waves. */
+function sech2(x: number): number {
+  const a = x * x;
+  if (a > 100) return 0;
+  const ch = 1 + a * (1 / 2 + a * (1 / 24 + a * (1 / 720 + a * (1 / 40320 + a / 3628800))));
+  return 1 / (ch * ch);
 }
 
-/** Height of the crossing background swell at (x, z); dies out across the break zone. */
-export function secondSwellAt(x: number, z: number, t: number): number {
-  const s = swell2;
-  if (!s) return 0;
-  const k = (2 * Math.PI) / s.length;
-  const ph = k * (Math.sin(s.angle) * x + Math.cos(s.angle) * z) - (2 * Math.PI * t) / s.period;
-  const fade = 1 - smoothstep(BREAK_Z - 6, FADE_Z, z);
-  return s.amp * fade * (Math.cos(ph) + 0.25 * Math.cos(2 * ph) - 0.25);
+// ---------------------------------------------------------------- simulation
+
+/** Time (s) the lip takes to fall; hollow waves throw it further. */
+function lipTime(Hb: number, q: number): number {
+  return 1.414 * Math.sqrt(Hb / G) * (1 + 0.8 * q);
 }
 
-/**
- * Where the second swell lines up with a set wave as it reaches the break, the wave is bigger;
- * where they cancel, smaller. Frozen at the moment the crest hits breakZ so each wave gets its
- * own fixed pattern of peaks along the crest.
- */
-export function peakBoost(w: Wave, x: number): number {
-  const s = swell2;
-  if (!s || !w.isSet) return 1;
-  const k = (2 * Math.PI) / s.length;
-  const tb = w.t0 + (w.breakZ - w.z0) / w.speed;
-  const ph = k * (Math.sin(s.angle) * x + Math.cos(s.angle) * w.breakZ) - (2 * Math.PI * tb) / s.period;
-  return 1 + (s.amp / 0.3) * 0.3 * Math.cos(ph);
+/** Column i breaks as if it were this much further out. */
+function peelLag(w: Wave, i: number, z: number): number {
+  return w.peeling[i] ? w.off[i] * (1 - smoothstep(CLOSE_Z0, CLOSE_Z1, z)) : 0;
 }
 
-export function crestZ(w: Wave, t: number): number {
-  return w.z0 + w.speed * (t - w.t0);
+/** Still water at z under this wave: the tide is in it, and there is always a film left. */
+function under(w: Wave, bed: Bed, z: number): number {
+  return Math.max(MIN_DEPTH, bed.depth(z) + w.tide);
 }
 
-/** Crest position at x for a wave arriving at an angle. */
-export function crestZAt(w: Wave, x: number, t: number): number {
-  return crestZ(w, t) + Math.tan(w.angle) * (x - w.peakX);
+const _H = new Float64Array(COLS);
+const _z = new Float64Array(COLS);
+
+export function stepWave(w: Wave, bed: Bed, dt: number): void {
+  const { zb, H, age, foam, broken, Hb } = w;
+  for (let i = 0; i < COLS; i++) {
+    const a = i > 0 ? i - 1 : 0;
+    const b = i < COLS - 1 ? i + 1 : i;
+    const zx = (zb[b] - zb[a]) / (DX * Math.max(1, b - a));
+    // The water under the wave sets its speed; a slanted crest runs along its own normal (refraction).
+    const c = Math.sqrt(G * (under(w, bed, zb[i]) + H[i]));
+    const dz = c * Math.sqrt(1 + zx * zx) * dt;
+    const zq = zb[i] - peelLag(w, i, zb[i]);
+    const zn = zb[i] + dz - peelLag(w, i, zb[i] + dz);
+    const h0 = under(w, bed, zq);
+    const h1 = under(w, bed, zn);
+    const r = H[i] / h0;
+    // Shoaling: the wave grows as the bottom comes up, slowly at first, then in proportion.
+    const p = broken[i] ? 0.25 : 0.25 + 0.75 * smoothstep(0.35, 0.8, r);
+    let dH = (p * H[i] * (h0 - h1)) / h0;
+    if (broken[i]) dH -= ((K_DECAY * (H[i] * H[i] - GAMMA_STABLE * GAMMA_STABLE * h0 * h0)) / (2 * h0 * H[i])) * dz;
+    const lapH = (H[a] - 2 * H[i] + H[b]) / (DX * DX);
+    const lapZ = (zb[a] - 2 * zb[i] + zb[b]) / (DX * DX);
+    let hn = Math.max(0.02, H[i] + dH + SMOOTH_H * dt * lapH);
+    if (broken[i]) hn = Math.min(hn, GAMMA * h0);
+    if (zb[i] > RUNUP_Z) hn = Math.max(0.02, hn * (1 - 0.5 * dt));
+    _H[i] = hn;
+    _z[i] = zb[i] + dz + SMOOTH_Z * dt * lapZ;
+
+    if (broken[i]) {
+      age[i] += dt;
+      const tau = lipTime(Hb[i], w.q);
+      foam[i] = Math.max(foam[i], smoothstep(0.7, 1.7, age[i] / tau));
+      if (age[i] > 1.5 && H[i] < REFORM_R * h0) {
+        broken[i] = 0;
+        w.peeling[i] = 0;
+      }
+    } else {
+      foam[i] = Math.max(0, foam[i] - dt / 4);
+      const rn = hn / h1;
+      const rate = (rn - r) / dt;
+      if (r >= GAMMA) {
+        broken[i] = 1;
+        age[i] = 0;
+        Hb[i] = H[i];
+      } else {
+        const wait = rate > 1e-4 ? (GAMMA - r) / rate : 9;
+        // The estimate settles as the wave comes in; never let a jump in it show.
+        age[i] = Math.max(-9, Math.min(age[i] + 3 * dt, Math.max(age[i] > 0 ? -9 : age[i] - dt, -wait)));
+      }
+    }
+  }
+  H.set(_H);
+  zb.set(_z);
+  shapeWave(w, bed);
 }
 
-/** How far (m) an angled crest can be ahead of or behind its peak anywhere on the sea mesh. */
-export function crestSkew(w: Wave, halfWidth: number): number {
-  return Math.abs(Math.tan(w.angle)) * (halfWidth + Math.abs(w.peakX));
+/** The cross-section every column has right now. */
+function shapeWave(w: Wave, bed: Bed): void {
+  const { zb, H, age } = w;
+  const q = w.q;
+  for (let i = 0; i < COLS; i++) {
+    const h = under(w, bed, zb[i] - peelLag(w, i, zb[i]));
+    const r = H[i] / h;
+    const sg = age[i] > 0 ? 1 : smoothstep(0.6 * GAMMA, GAMMA, r);
+    const k = Math.min(1.7, Math.sqrt((3 * H[i]) / (4 * h * h * h)));
+    let F = 1 + 0.15 * q * sg;
+    let B = 1 - 0.3 * sg;
+    let del = 0.25 * q * sg;
+    let J = 0.57 * sg * sg * sg;
+    if (w.broken[i]) {
+      const a = age[i] / lipTime(w.Hb[i], q);
+      const up = smoothstep(0, 1, a);
+      const dn = smoothstep(1.2, 3.5, a);
+      del = (del + (0.35 + 0.6 * q - del) * up) * (1 - dn);
+      F += 0.15 * up * (1 - dn);
+      B += (0.45 - B) * dn;
+      J += (1 - J) * smoothstep(0, 0.3, a) * (1 - dn);
+    }
+    w.c[i] = Math.sqrt(G * (under(w, bed, zb[i]) + H[i]));
+    w.sigma[i] = sg;
+    w.kf[i] = k * F;
+    w.kb[i] = k * B;
+    w.D[i] = (0.7 * del) / (k * F);
+    w.J[i] = J;
+    w.dip[i] = (0.05 + 0.07 * q) * (1 - 0.7 * w.foam[i]);
+  }
 }
 
-/** Ragged edge of the whitewater: the foam line wanders along the crest and in time. */
-export function foamEdgeWobble(x: number, t: number, seed: number): number {
-  return (
-    1.1 * Math.sin(0.9 * x + 1.7 * t + seed) +
-    0.6 * Math.sin(2.3 * x - 1.1 * t + 2 * seed) +
-    0.35 * Math.sin(4.1 * x + 2.9 * t)
-  );
+// ---------------------------------------------------------------- reading a wave
+
+/** A wave cut across at one x. */
+export interface WaveColumn {
+  /** Where the crest's water lies; the crest itself hangs D ahead of it. */
+  cz: number;
+  /** Slope of the crest line along x, and its length per metre of x. */
+  zx: number;
+  m: number;
+  /** Height of the crest above still water, and its change per metre of x. */
+  amp: number;
+  ax: number;
+  c: number;
+  kf: number;
+  kb: number;
+  D: number;
+  J: number;
+  dip: number;
+  foam: number;
+  /** Seconds since it broke here; negative: seconds until it does. */
+  age: number;
+  /** Rough length (m) of the front, for whoever has to know how far the wave reaches. */
+  length: number;
+  /** 0 = rolling swell, 1 = standing up, about to break. */
+  steep: number;
+  /** How far the lip has come over: 0 = at the crest, 1 = landing; and how far (m) ahead it lands. */
+  thrown: number;
+  reach: number;
 }
 
-export function fadeAt(w: Wave, z: number): number {
-  if (z < w.fadeZ) return 1;
-  return Math.max(0, 1 - (z - w.fadeZ) / (SHORE_Z - w.fadeZ));
+export const newColumn = (): WaveColumn => ({
+  cz: 0, zx: 0, m: 1, amp: 0, ax: 0, c: 1, kf: 1, kb: 1, D: 0, J: 0, dip: 0, foam: 0, age: -9, length: 1, steep: 0, thrown: 0, reach: 0,
+});
+
+export function waveColumn(w: Wave, x: number, out: WaveColumn): WaveColumn {
+  const u = Math.max(0, Math.min(COLS - 1.0001, (x - X0) / DX));
+  const i = Math.floor(u);
+  const f = u - i;
+  const j = i + 1;
+  const g = 1 - f;
+  out.zx = (w.zb[j] - w.zb[i]) / DX;
+  // Slopes change from column to column in steps; ease between them.
+  if (f < 0.5 && i > 0) out.zx += (0.5 - f) * ((w.zb[i] - w.zb[i - 1]) / DX - out.zx);
+  else if (f >= 0.5 && j < COLS - 1) out.zx += (f - 0.5) * ((w.zb[j + 1] - w.zb[j]) / DX - out.zx);
+  out.m = Math.sqrt(1 + out.zx * out.zx);
+  out.c = w.c[i] * g + w.c[j] * f;
+  out.cz = w.zb[i] * g + w.zb[j] * f - out.c * w.lag;
+  out.amp = w.H[i] * g + w.H[j] * f;
+  out.ax = (w.H[j] - w.H[i]) / DX;
+  out.kf = w.kf[i] * g + w.kf[j] * f;
+  out.kb = w.kb[i] * g + w.kb[j] * f;
+  out.D = w.D[i] * g + w.D[j] * f;
+  out.J = w.J[i] * g + w.J[j] * f;
+  out.dip = w.dip[i] * g + w.dip[j] * f;
+  out.foam = w.foam[i] * g + w.foam[j] * f;
+  out.age = w.age[i] * g + w.age[j] * f;
+  out.length = 2.2 / out.kf;
+  const sg = w.sigma[i] * g + w.sigma[j] * f;
+  out.steep = sg * (0.45 + 0.55 * w.q) * (1 - out.foam);
+  out.thrown = 0;
+  out.reach = 0;
+  if (w.isSet && w.q > 0.08 && out.age > 0 && out.foam < 1) {
+    const tau = lipTime(out.amp, w.q);
+    out.thrown = Math.min(1.15, out.age / tau);
+    out.reach = (0.1 + 0.5 * w.q) * out.c * tau * smoothstep(0.08, 0.35, w.q) * (1 - out.foam);
+  }
+  return out;
 }
 
-/** 0 outside the deep section, 1 in the middle of it. */
-export function reformAmount(w: Wave, cz: number): number {
-  const r = w.reform;
-  if (!r) return 0;
-  return smoothstep(r.z0, r.z0 + 4, cz) * (1 - smoothstep(r.z1 - 4, r.z1, cz));
+/** z of the crest at x. */
+export function crestAt(w: Wave, x: number): number {
+  waveColumn(w, x, _c);
+  return _c.cz + _c.D;
 }
 
-export function envelope(w: Wave, x: number): number {
-  const u = (x - w.peakX) / w.shoulderWidth;
-  return (0.35 + 0.65 * Math.exp(-u * u)) * Math.exp(-(u * u) / 9);
+export function heightAt(w: Wave, x: number): number {
+  return waveColumn(w, x, _c).amp;
 }
 
-export function localHeight(w: Wave, x: number, t: number): number {
-  const cz = crestZAt(w, x, t);
-  return w.height * peakBoost(w, x) * envelope(w, x) * fadeAt(w, cz) * (1 - 0.4 * reformAmount(w, cz));
+/** 0 = green face, 1 = whitewater. */
+export function brokenAmount(w: Wave, x: number): number {
+  return waveColumn(w, x, _c).foam;
 }
 
-export function faceLength(h: number): number {
-  return 1.6 + 2.2 * h;
+/** Seconds since the wave broke at x; negative: until it does. */
+export function breakAge(w: Wave, x: number): number {
+  return waveColumn(w, x, _c).age;
 }
 
-export function brokenHalfWidth(w: Wave, t: number, spot: SpotConfig): number {
-  if (w.fronts.length === 0) return 0;
-  return spot.peelSpeed * (t - w.fronts[0].startT);
+/** Where the breaking edge is that follows a rider at x heading along the crest (dir), or null. */
+export function breakEdge(w: Wave, x: number, dir: 1 | -1): number | null {
+  let i = Math.max(1, Math.min(COLS - 2, Math.round((x - X0) / DX)));
+  for (let n = 0; n < 40 && i > 0 && i < COLS - 1; n++, i -= dir) {
+    if (w.age[i] <= 0) continue;
+    const next = w.age[i + dir];
+    const f = next < 0 ? w.age[i] / (w.age[i] - next) : 0;
+    return X0 + DX * (i + dir * f);
+  }
+  return null;
 }
 
-/**
- * Signed distance (m) from the edge of the whitewater out along the open face, on the side(s) the wave
- * peels to. Negative = already broken (or behind a one-way wave's peak).
- */
-export function pocketOffset(w: Wave, x: number, t: number, spot: SpotConfig): number {
-  const dx = x - w.peakX;
-  return (w.peel === 0 ? Math.abs(dx) : dx * w.peel) - brokenHalfWidth(w, t, spot);
+/** How fast (m/s) that edge runs along the crest around x. */
+export function peelSpeed(w: Wave, x: number): number {
+  const i = Math.max(2, Math.min(COLS - 3, Math.round((x - X0) / DX)));
+  const tan = Math.abs(w.off[i + 2] - w.off[i - 2]) / (4 * DX);
+  return w.c[i] / Math.max(0.15, tan);
 }
 
 export function peelLabel(w: Wave): string {
   return w.peel === 1 ? `${t('right only')} →` : w.peel === -1 ? `← ${t('left only')}` : '← A-frame →';
 }
 
-/** Seconds since the whitewater reached x (negative: not broken there yet, -Infinity: no fronts). */
-export function brokenAge(w: Wave, x: number, t: number, spot: SpotConfig): number {
-  let best = -Infinity;
-  for (const f of w.fronts) {
-    const d = f.dir === 0 ? Math.abs(x - f.x) : (x - f.x) * f.dir;
-    const age = t - f.startT - Math.max(0, d) / spot.peelSpeed;
-    if (age > best) best = age;
-  }
-  return best;
-}
-
-/** 0 = green face, 1 = whitewater. Soft, ragged edge a couple of metres wide. */
-export function brokenAmount(w: Wave, x: number, t: number, spot: SpotConfig): number {
-  let best = 0;
-  const cz = crestZAt(w, x, t);
-  if (cz > w.fadeZ + 4) best = Math.min(1, (cz - w.fadeZ - 4) / 6);
-  const alive = 1 - 0.92 * reformAmount(w, cz);
-  const edge = 2.2 + 2.5 * (1 - w.hollow);
-  for (const f of w.fronts) {
-    const r = spot.peelSpeed * (t - f.startT) + foamEdgeWobble(x, t, f.startT);
-    const d = (f.dir === 0 ? Math.abs(x - f.x) : (x - f.x) * f.dir) - r;
-    const a = (d <= 0 ? 1 : Math.max(0, 1 - d / edge)) * alive;
-    if (a > best) best = a;
-  }
-  return best;
-}
-
 /**
- * How hollow the wave is at x: 0 = rolling swell, 1 = standing-up, pitching face.
- * Set waves stand up as they reach the break zone; hollowest next to the whitewater (the pocket),
- * softer out on the shoulder.
- */
-export function steepness(w: Wave, x: number, t: number, spot: SpotConfig): number {
-  if (!w.isSet) return 0;
-  const cz = crestZAt(w, x, t);
-  const ramp = smoothstep(w.breakZ - 14, w.breakZ + 1, cz) * fadeAt(w, cz) * (1 - reformAmount(w, cz));
-  if (ramp <= 0) return 0;
-  const dx = pocketOffset(w, x, t, spot);
-  const lateral = dx <= CURL_WIDTH ? 1 : 0.35 + 0.65 * Math.exp(-(((dx - CURL_WIDTH) / 10) ** 2));
-  return ramp * lateral * w.hollow;
-}
-
-/** Everything about a wave that only depends on where along the crest you look. */
-export interface WaveColumn {
-  cz: number;
-  /** Height of the crest above still water here. */
-  amp: number;
-  length: number;
-  /** Horizontal length of the hollow face. */
-  face: number;
-  /** 0 green .. 1 whitewater, as `brokenAmount`. */
-  foam: number;
-  /** The same for the shape: 0 = clean face, 1 = tumbling wall of whitewater. */
-  wall: number;
-  /** Seconds since the whitewater got here. */
-  age: number;
-  steep: number;
-  /** How far the lip has come over: 0 = still standing at the crest, 1 = landing in the trough. */
-  thrown: number;
-  /** How far forward (m) the lip lands from the crest; 0 = nothing pitches here. */
-  reach: number;
-}
-
-export const newColumn = (): WaveColumn => ({ cz: 0, amp: 0, length: 1, face: 1, foam: 0, wall: 0, age: 0, steep: 0, thrown: 0, reach: 0 });
-
-/** Distance (m) along the crest until the whitewater gets to x; negative once it has passed. */
-function breakLead(w: Wave, x: number, t: number, spot: SpotConfig): number {
-  // Before the wave breaks the peak is already on its way over.
-  if (w.fronts.length === 0) return Math.abs(x - w.peakX) + (spot.peelSpeed * (w.breakZ - crestZ(w, t))) / w.speed;
-  let best = Infinity;
-  for (const f of w.fronts) {
-    const age = t - f.startT;
-    let d = (f.dir === 0 ? Math.abs(x - f.x) : (x - f.x) * f.dir) - spot.peelSpeed * age;
-    if (f !== w.fronts[0]) d += 5 * Math.max(0, 1 - age);
-    if (d < best) best = d;
-  }
-  return best;
-}
-
-export function waveColumn(w: Wave, x: number, t: number, spot: SpotConfig, c: WaveColumn): WaveColumn {
-  c.cz = crestZAt(w, x, t);
-  c.length = w.length;
-  const h = localHeight(w, x, t) * smoothstep(SPAWN_Z, SPAWN_Z + 20, c.cz);
-  const st = steepness(w, x, t, spot);
-  c.foam = brokenAmount(w, x, t, spot);
-  // The face takes a stretch as long as the wave is tall to turn into whitewater.
-  const lead = w.isSet ? breakLead(w, x, t, spot) : Infinity;
-  const soft = 0.7 + 0.5 * h;
-  const shore = smoothstep(w.fadeZ + 7, w.fadeZ + 10, c.cz);
-  c.wall = Math.max(shore, w.fronts.length > 0 ? smoothstep(soft, -soft, lead + 0.4 * foamEdgeWobble(x, t, w.id)) * (1 - 0.92 * reformAmount(w, c.cz)) : 0);
-  // The ragged edge of the foam never bares water that is already tumbling.
-  c.foam = Math.max(c.foam, c.wall);
-  c.age = c.foam > 0 ? Math.max(0, brokenAge(w, x, t, spot)) : 0;
-  c.steep = st * (1 - c.wall);
-  c.amp = h * (1 + LIP_LIFT * c.steep + 0.12 * c.wall) * (1 - 0.38 * c.wall * (1 - Math.exp(-c.age / 5)));
-  c.face = w.length * (0.95 - 0.25 * st);
-  c.thrown = 0;
-  c.reach = 0;
-  if (w.isSet && st > 0.05 && c.wall < 1) {
-    const ragged = 0.35 * Math.sin(1.9 * x + 1.3 * t + w.id) + 0.2 * Math.sin(4.7 * x - 2.1 * t);
-    const over = 1.15 - (lead + ragged) / (1.5 + 2.2 * h);
-    if (over > 0) {
-      c.thrown = Math.min(1.15, over);
-      c.reach = c.amp * (0.3 + 0.55 * w.hollow) * smoothstep(0.05, 0.4, st) * (1 - c.wall);
-    }
-  }
-  return c;
-}
-
-/**
- * Cross-section of the wave, d metres of water ahead (shoreward) of the crest: height, and how far
- * the water leans forward. A swell is a rounded hump; as it stands up the face goes concave with
- * the crest hanging over it; broken, it is a blunt wall of whitewater.
+ * Cross-section, for water that lay d metres shoreward of the crest line: its height, and how far it
+ * leans forward. A solitary wave whose front is sheared over as it stands up to break.
  */
 export function waveSection(c: WaveColumn, d: number, out: SeaPoint): SeaPoint {
-  const { length: L, steep, wall, amp } = c;
-  let g: number;
-  if (d > 0) {
-    const s = d / (0.62 * L);
-    g = Math.exp(-s * s);
-    const hollow = Math.min(1, 1.5 * steep);
-    if (hollow > 0) {
-      const u = d / c.face;
-      const dip = (u - 1.15) / 0.4;
-      const concave = (u < 1 ? Math.pow(1 - u, 2.1) : 0) - 0.06 * Math.exp(-dip * dip);
-      g += hollow * (concave - g);
-    }
-    if (wall > 0) {
-      const r = d / (0.42 * L + 0.3 * amp);
-      g += wall * (Math.exp(-r * r * r * r) - g);
-    }
-  } else {
-    const u = d / ((1.6 - 0.4 * steep) * L);
-    g = Math.exp(-u * u);
-  }
-  out.y = amp * g;
-  out.z = g > 0 ? amp * (0.55 * steep + 0.45 * wall) * g * g * Math.sqrt(g) : 0;
+  const e = d / c.m;
+  const S = sech2((e > 0 ? c.kf : c.kb) * e);
+  out.y = c.amp * (S - c.dip * sech2(1.2 * (c.kf * e - 2.2)));
+  out.z = c.D * S * S * S * c.m;
   return out;
 }
 
@@ -329,10 +352,10 @@ export function waveSection(c: WaveColumn, d: number, out: SeaPoint): SeaPoint {
 export function lipSection(c: WaveColumn, q: number, under: boolean, out: SeaPoint): SeaPoint {
   const a = c.thrown * q;
   out.z = c.reach * a;
-  out.y = c.amp * (0.1 * a - a * a);
+  out.y = -c.amp * a * a;
   if (under) {
     const vz = c.reach;
-    const vy = c.amp * (0.1 - 2 * a);
+    const vy = -2 * c.amp * a;
     const k = (c.amp * 0.13 * Math.min(1, 4 * c.thrown) * Math.sqrt(1 - q)) / Math.hypot(vz, vy, 1e-6);
     out.z += vy * k;
     out.y -= vz * k;
@@ -340,70 +363,222 @@ export function lipSection(c: WaveColumn, q: number, under: boolean, out: SeaPoi
   return out;
 }
 
-const _col = newColumn();
-const _sec: SeaPoint = { y: 0, z: 0 };
+// ---------------------------------------------------------------- the surface a board feels
 
-/**
- * Displacement of the water at material position (x, z) from this wave: vertical rise plus a
- * forward (shoreward) lean so a hollow face stands up near-vertical and the whitewater runs ahead.
- */
-export function waveDisplaceAt(w: Wave, x: number, z: number, t: number, spot: SpotConfig, out: SeaPoint): void {
-  const d = z - crestZAt(w, x, t);
-  if (d > 3.5 * w.length || d < -5 * w.length) return;
-  waveSection(waveColumn(w, x, t, spot, _col), d, _sec);
-  out.y += _sec.y;
-  out.z += _sec.z;
+/** Surface of the sea at a point: height, slopes, and the velocity of the water there. */
+export interface Water {
+  y: number;
+  gx: number;
+  gz: number;
+  ux: number;
+  uz: number;
+  foam: number;
+  /** The wave underneath, if the point is on one: height on it (0 trough .. 1 crest) and on which side. */
+  wave: Wave | null;
+  r: number;
+  front: boolean;
+  /** That wave here: crest speed, height, crest slope along x, distance (m) ahead of the crest, seconds since breaking. */
+  c: number;
+  H: number;
+  zx: number;
+  ahead: number;
+  age: number;
 }
 
-export function waveHeightAt(w: Wave, x: number, z: number, t: number, spot: SpotConfig): number {
-  const p: SeaPoint = { y: 0, z: 0 };
-  waveDisplaceAt(w, x, z, t, spot, p);
-  return p.y;
+export const newWater = (): Water => ({
+  y: 0, gx: 0, gz: 0, ux: 0, uz: 0, foam: 0, wave: null, r: 0, front: false, c: 0, H: 0, zx: 0, ahead: 0, age: -9,
+});
+
+const _c = newColumn();
+
+function addWave(w: Wave, x: number, z: number, out: Water): void {
+  const c = waveColumn(w, x, _c);
+  const d = (z - c.cz) / c.m;
+  if (d * c.kf > 5 || d * c.kb < -5) return;
+  // Which water stands here now? Solve e + D S³ = d; single root, since the front never quite overhangs.
+  let lo = d - c.D;
+  let hi = d;
+  if (c.D > 1e-3) {
+    for (let n = 0; n < 14; n++) {
+      const e = 0.5 * (lo + hi);
+      const S = sech2((e > 0 ? c.kf : c.kb) * e);
+      if (e + c.D * S * S * S > d) hi = e;
+      else lo = e;
+    }
+  }
+  const e = 0.5 * (lo + hi);
+  const front = e > 0;
+  const k = front ? c.kf : c.kb;
+  const S = sech2(k * e);
+  const T = sech2(1.2 * (c.kf * e - 2.2));
+  // dS/de = -2 k S tanh(k e), and tanh = sqrt(1 - S) with the sign of e.
+  const dS = -2 * k * S * Math.sqrt(Math.max(0, 1 - S)) * (front ? 1 : -1);
+  const dT = -2.4 * c.kf * T * Math.sqrt(Math.max(0, 1 - T)) * (c.kf * e > 2.2 ? 1 : -1);
+  const y = c.amp * (S - c.dip * T);
+  const slope = (c.amp * (dS - c.dip * dT)) / Math.max(0.05, 1 + 3 * c.D * S * S * dS);
+  // Seen from the crest the water slides under the wave at c, slower the higher it is (Bernoulli).
+  const cc = c.c * c.c;
+  const v = Math.sqrt(Math.max(0.02 * cc, cc - 2 * G * y));
+  let u = c.c - v / Math.sqrt(1 + slope * slope);
+  const S4 = S * S * S * S;
+  u += (c.c - u) * c.J * S4;
+  if (c.foam > 0) {
+    if (front) u += (c.c - u) * c.foam * S;
+    else {
+      const mean = (c.c * y) / (cc / G - c.amp + y);
+      u += (mean + (c.c - mean) * S4 - u) * c.foam;
+    }
+  }
+  out.y += y;
+  out.gz += slope / c.m;
+  out.gx += (-c.zx * slope) / c.m + (c.ax * y) / c.amp;
+  out.ux += (-c.zx * u) / c.m;
+  out.uz += u / c.m;
+  const r = y / c.amp;
+  const cover = c.foam * smoothstep(0.02, 0.25, S);
+  if (cover > out.foam) out.foam = cover;
+  // The biggest wave within reach is the one being ridden.
+  if (e * k < 2.6 && e * k > -1.8 && (!out.wave || c.amp > out.H)) {
+    out.wave = w;
+    out.r = Math.max(0, r);
+    out.front = front;
+    out.c = c.c;
+    out.H = c.amp;
+    out.zx = c.zx;
+    out.ahead = z - c.cz - c.D;
+    out.age = c.age;
+  }
 }
 
-export function chopAt(x: number, z: number, t: number): number {
-  return (
-    0.05 * Math.sin(0.9 * x + 1.3 * t) +
-    0.04 * Math.sin(0.7 * z - 1.1 * t + 0.5 * x) +
-    0.03 * Math.sin(1.9 * x - 0.6 * z + 2.1 * t) +
-    secondSwellAt(x, z, t)
-  );
-}
-
-/** World-space surface point for material coordinates (x, z): height plus forward lean. */
-export function seaPointAt(waves: Wave[], x: number, z: number, t: number, spot: SpotConfig, out: SeaPoint): SeaPoint {
-  out.y = chopAt(x, z, t);
-  out.z = z;
-  for (const w of waves) waveDisplaceAt(w, x, z, t, spot, out);
+export function sampleWater(waves: Wave[], x: number, z: number, time: number, out: Water): Water {
+  out.y = out.gx = out.gz = out.ux = out.uz = out.foam = out.r = out.c = out.H = out.zx = out.ahead = 0;
+  out.age = -9;
+  out.front = false;
+  out.wave = null;
+  chop(x, z, time, out);
+  for (const w of waves) addWave(w, x, z, out);
   return out;
 }
 
-const _pt: SeaPoint = { y: 0, z: 0 };
-export function seaHeightAt(waves: Wave[], x: number, z: number, t: number, spot: SpotConfig): number {
-  return seaPointAt(waves, x, z, t, spot, _pt).y;
+// ---------------------------------------------------------------- chop and background swell
+
+/** Wind chop: amplitude, wave numbers and phase; the frequency follows from the length, ω² = g k. */
+export const CHOP = [
+  { a: 0.04, kx: 0.9, kz: 0.1, ph: 0 },
+  { a: 0.035, kx: -0.5, kz: 0.75, ph: 1.7 },
+  { a: 0.022, kx: 1.7, kz: 0.9, ph: 0.6 },
+].map((o) => ({ ...o, k: Math.hypot(o.kx, o.kz), w: Math.sqrt(G * Math.hypot(o.kx, o.kz)) }));
+
+let swell2: SecondSwell | null = null;
+/** The background swell dies out across the break zone, between these two lines. */
+let swellZ0 = 0;
+let swellZ1 = 1;
+
+export function setSecondSwell(s: SecondSwell | null, breakZ: number): void {
+  swell2 = s;
+  swellZ0 = breakZ - 10;
+  swellZ1 = breakZ + 40;
 }
 
-function rand(a: number, b: number): number {
-  return a + random() * (b - a);
-}
-function randInt(a: number, b: number): number {
-  return Math.floor(rand(a, b + 1));
+function chop(x: number, z: number, time: number, out: Water): void {
+  for (const o of CHOP) {
+    const ph = o.kx * x + o.kz * z - o.w * time + o.ph;
+    const s = Math.sin(ph);
+    const c = Math.cos(ph);
+    out.y += o.a * c;
+    out.gx -= o.a * o.kx * s;
+    out.gz -= o.a * o.kz * s;
+    out.ux += ((o.a * o.w * o.kx) / o.k) * c;
+    out.uz += ((o.a * o.w * o.kz) / o.k) * c;
+  }
+  const s = swell2;
+  if (!s || z > swellZ1) return;
+  const k = (2 * Math.PI) / s.length;
+  const kx = k * Math.sin(s.angle);
+  const kz = k * Math.cos(s.angle);
+  const w = (2 * Math.PI) / s.period;
+  const ph = kx * x + kz * z - w * time;
+  const a = s.amp * (1 - smoothstep(swellZ0, swellZ1, z));
+  out.y += a * Math.cos(ph);
+  out.gx -= a * kx * Math.sin(ph);
+  out.gz -= a * kz * Math.sin(ph);
+  out.ux += ((a * w * kx) / k) * Math.cos(ph);
+  out.uz += ((a * w * kz) / k) * Math.cos(ph);
 }
 
-/** Set waves build up and then tail off: wave i of n. */
-function setRamp(i: number, n: number): number {
-  return 0.7 + 0.3 * Math.sin((Math.PI * (i + 0.5)) / n);
+/** The background swell as the sea mesh needs it: height, wave numbers and phase now, and the two lines it dies between. */
+export function secondSwell(time: number): { a: number; kx: number; kz: number; phase: number; z0: number; z1: number } {
+  const s = swell2;
+  if (!s) return { a: 0, kx: 0, kz: 0, phase: 0, z0: swellZ0, z1: swellZ1 };
+  const k = (2 * Math.PI) / s.length;
+  return { a: s.amp, kx: k * Math.sin(s.angle), kz: k * Math.cos(s.angle), phase: -(((2 * Math.PI) / s.period) * time) % (2 * Math.PI), z0: swellZ0, z1: swellZ1 };
 }
 
-function pickPeel(spot: SpotConfig): Peel {
-  const r = random();
+export function chopAt(x: number, z: number, time: number): number {
+  let y = 0;
+  for (const o of CHOP) y += o.a * Math.cos(o.kx * x + o.kz * z - o.w * time + o.ph);
+  const s = swell2;
+  if (s && z < swellZ1) {
+    const k = (2 * Math.PI) / s.length;
+    const ph = k * (Math.sin(s.angle) * x + Math.cos(s.angle) * z) - (2 * Math.PI * time) / s.period;
+    y += s.amp * (1 - smoothstep(swellZ0, swellZ1, z)) * Math.cos(ph);
+  }
+  return y;
+}
+
+const _w = newWater();
+export function seaHeightAt(waves: Wave[], x: number, z: number, time: number): number {
+  return sampleWater(waves, x, z, time, _w).y;
+}
+
+// ---------------------------------------------------------------- sets
+
+function pickPeel(spot: SpotConfig, rnd: () => number): Peel {
+  const r = rnd();
   if (r < spot.rightOnly) return 1;
   if (r < spot.rightOnly + spot.leftOnly) return -1;
   return 0;
 }
 
+/** Set waves build up and then tail off: wave i of n. */
+function setRamp(i: number, n: number): number {
+  const u = (2 * (i + 0.5)) / n - 1;
+  return 1 - 0.3 * u * u;
+}
+
+const clampTo = (v: number, a: number, b: number) => Math.min(b, Math.max(a, Number.isFinite(v) ? v : a));
+
+/** A spot someone made up, with numbers that work together, and a sea floor on which waves of its size break well off the beach. */
+function sane(s: SpotConfig): SpotConfig {
+  const minHeight = clampTo(s.minHeight, 0.7, 9);
+  const maxHeight = clampTo(s.maxHeight, minHeight, 9);
+  const setMin = Math.round(clampTo(s.setMin, 1, 12));
+  const bed = new Bed(s.profile);
+  const deepest = (1.6 * maxHeight) / GAMMA;
+  const middling = (0.5 * (minHeight + maxHeight)) / GAMMA;
+  const k = Math.max(deepest / bed.depth(-225), Math.min(1, middling / bed.depth(-20)));
+  return {
+    ...s,
+    minHeight,
+    maxHeight,
+    setMin,
+    setMax: Math.round(clampTo(s.setMax, setMin, 12)),
+    peelAngle: clampTo(s.peelAngle, 35, 75),
+    profile: k < 1 || deepest > bed.depth(-225) ? s.profile.map(([z, h]) => [z, h * k]) : s.profile,
+  };
+}
+
 export class WaveScheduler {
   waves: Wave[] = [];
+  bed: Bed;
+  /** Where a middling set wave breaks at mid tide. */
+  breakZ = 0;
+  /** Simulated time (s); drawn time runs up to one step behind. */
+  t = 0;
+  /** Where the last set wave had its peak: the next one is not far from it. */
+  lastSetPeakX = 0;
+  /** Where new waves appear. */
+  spawnZ = 0;
   private nextId = 1;
   private mode: 'lull' | 'set' = 'lull';
   private remaining = 2;
@@ -412,8 +587,6 @@ export class WaveScheduler {
   private setPeakX = 0;
   private setSize = 5;
   private setIndex = 0;
-  private lastT = 0;
-  lastSetPeakX = 0;
 
   spot: SpotConfig;
   conditions: Conditions;
@@ -421,126 +594,165 @@ export class WaveScheduler {
   constructor(spot: SpotConfig, conditions: Conditions) {
     this.spot = spot;
     this.conditions = conditions;
-    this.setPeakX = rand(-spot.peakRange, spot.peakRange);
-    setSecondSwell(conditions.swell2);
+    this.bed = new Bed(spot.profile);
+    this.setSpot(spot);
+  }
+
+  setSpot(raw: SpotConfig): void {
+    const spot = sane(raw);
+    this.spot = spot;
+    this.bed = new Bed(spot.profile);
+    this.breakZ = this.bed.findDepth((0.5 * (spot.minHeight + spot.maxHeight)) / GAMMA);
+    // Far enough out for the biggest wave to arrive as a swell.
+    this.spawnZ = this.bed.findDepth((1.6 * spot.maxHeight) / GAMMA) - 40;
+    setSecondSwell(this.conditions.swell2, this.breakZ);
   }
 
   reset(conditions: Conditions): void {
     this.conditions = conditions;
-    setSecondSwell(conditions.swell2);
+    setSecondSwell(conditions.swell2, this.breakZ);
     this.waves = [];
     this.mode = 'lull';
     this.remaining = 2;
     this.nextSpawnT = 1.5;
-    this.lastT = 0;
+    this.nextId = 1;
+    this.t = 0;
   }
 
   get modeLabel(): string {
     return this.mode;
   }
 
-  update(t: number): void {
-    const spot = this.spot;
-    const dt = Math.max(0, t - this.lastT);
-    this.lastT = t;
-    if (t >= this.nextSpawnT) {
-      this.spawn(t);
-    }
-    for (const w of this.waves) {
-      const cz = crestZ(w, t);
-      if (w.isSet && w.fronts.length === 0 && cz >= w.breakZ) {
-        w.fronts.push({ x: w.peakX, startT: t, dir: w.peel });
-        w.nextSectionT = t + rand(3, 7);
-      }
-      // Over the deep section the whitewater stops advancing; it picks up again past it.
-      const rf = reformAmount(w, cz);
-      if (rf > 0) for (const f of w.fronts) f.startT += dt * rf;
-      if (w.isSet && w.fronts.length > 0 && t > w.nextSectionT && cz < w.fadeZ) {
-        w.nextSectionT = t + rand(3.5, 8);
-        if (random() < spot.sectionChance) {
-          const half = brokenHalfWidth(w, t, spot);
-          const side = w.peel !== 0 ? w.peel : random() < 0.5 ? -1 : 1;
-          w.fronts.push({ x: w.peakX + side * (half + rand(9, 22)), startT: t, dir: 0 });
-        }
-      }
-    }
-    this.waves = this.waves.filter((w) => crestZ(w, t) - crestSkew(w, 90) < BEACH_Z + 6);
+  /** One fixed step of STEP seconds. */
+  step(): void {
+    this.t += STEP;
+    if (this.t >= this.nextSpawnT) this.spawn();
+    for (const w of this.waves) stepWave(w, this.bed, STEP);
+    this.waves = this.waves.filter((w) => {
+      const i = (COLS - 1) / 2;
+      return w.zb[i] < BEACH_Z && (w.zb[i] < RUNUP_Z || w.H[i] > 0.05);
+    });
   }
 
-  private spawn(t: number): void {
+  /** What is sampled from now on lies this many seconds before the last step. */
+  setLag(lag: number): void {
+    for (const w of this.waves) w.lag = lag;
+  }
+
+  private spawn(): void {
     const spot = this.spot;
+    const rnd = fork(this.nextId);
+    const rand = (a: number, b: number) => a + rnd() * (b - a);
     if (this.remaining <= 0) {
       if (this.mode === 'lull') {
         this.mode = 'set';
-        this.setSize = randInt(spot.setMin, spot.setMax);
+        this.setSize = Math.floor(rand(spot.setMin, spot.setMax + 1));
         this.remaining = this.setSize;
         this.setIndex = 0;
         this.setBaseH = rand(spot.minHeight, spot.maxHeight);
         this.setPeakX = rand(-spot.peakRange, spot.peakRange);
-        this.lastSetPeakX = this.setPeakX;
       } else {
         this.mode = 'lull';
-        this.remaining = randInt(spot.lullMin, spot.lullMax);
+        this.remaining = Math.floor(rand(spot.lullMin, spot.lullMax + 1));
       }
     }
-    let wave: Wave;
+    // Long-period swells would leave the player waiting for most of the session.
+    const gap = Math.min(12, Math.max(7, spot.period));
     if (this.mode === 'set') {
-      const ramp = setRamp(this.setIndex, this.setSize);
-      const h = this.setBaseH * ramp * rand(0.9, 1.1);
-      wave = this.makeWave(t, h, this.setPeakX + rand(-4, 4), true, pickPeel(spot));
-      wave.setIndex = this.setIndex + 1;
-      wave.setSize = this.setSize;
-      this.setIndex++;
-      this.nextSpawnT = t + rand(7, 8.5);
+      const h = this.setBaseH * setRamp(this.setIndex, this.setSize) * rand(0.9, 1.1);
+      const peel = pickPeel(spot, rnd);
+      // A one-way wave starts a little to the far side, but near enough to the others to paddle across.
+      const w = this.makeWave(rnd, h, this.setPeakX * (peel ? 0.7 : 1) - 0.3 * peel * spot.peakRange + rand(-4, 4), true, peel);
+      this.lastSetPeakX = w.peakX;
+      w.setIndex = ++this.setIndex;
+      w.setSize = this.setSize;
+      this.nextSpawnT = this.t + gap * rand(0.92, 1.08);
     } else {
-      const h = rand(0.2, 0.42);
-      wave = this.makeWave(t, h, rand(-spot.peakRange, spot.peakRange), false, 0);
-      this.nextSpawnT = t + rand(4, 5.5);
+      this.makeWave(rnd, rand(0.2, 0.42), rand(-spot.peakRange, spot.peakRange), false, 0);
+      this.nextSpawnT = this.t + gap * rand(0.5, 0.62);
     }
     this.remaining--;
-    this.waves.push(wave);
   }
 
-  private makeWave(t: number, height: number, peakX: number, isSet: boolean, peel: Peel): Wave {
-    const shift = tideShift(this.conditions, t);
-    const breakZ = BREAK_Z + shift;
-    const fadeZ = FADE_Z + shift;
-    let reform: Reform | null = null;
-    if (isSet && height >= 0.9 && random() < 0.25) {
-      const z0 = breakZ + rand(8, 14);
-      reform = { z0, z1: Math.min(fadeZ - 6, z0 + rand(8, 12)) };
+  /** Height a wave must have out at the start to break at `height`: its climb over the bottom, run backwards by trial. */
+  private startHeight(height: number, tide: number): number {
+    const { bed } = this;
+    let H0 = 0.8 * height;
+    for (let n = 0; n < 4; n++) {
+      let H = H0;
+      for (let z = this.spawnZ; z < SHORE_Z; z += 0.5) {
+        const h0 = bed.depth(z) + tide;
+        const r = H / h0;
+        if (r >= GAMMA) break;
+        H += ((0.25 + 0.75 * smoothstep(0.35, 0.8, r)) * H * (h0 - bed.depth(z + 0.5) - tide)) / h0;
+      }
+      H0 *= height / H;
     }
-    return {
-      id: this.nextId++,
-      height,
-      peakX,
-      z0: SPAWN_Z,
-      t0: t,
-      speed: this.spot.waveSpeed,
-      length: 2.2 + 1.6 * height,
-      shoulderWidth: 14 + 6 * height,
-      isSet,
-      setIndex: 0,
-      setSize: 0,
-      fronts: [],
-      nextSectionT: Infinity,
-      passedSurfer: false,
-      peel,
-      angle: this.conditions.angle + rand(-0.03, 0.03),
-      breakZ,
-      fadeZ,
-      hollow: isSet ? rollHollow(this.conditions) : 1,
-      reform,
-    };
+    return H0;
   }
 
-  /** Nearest set wave still out to sea of the given z. */
-  nextSetWave(t: number, z: number): Wave | undefined {
+  private makeWave(rnd: () => number, height: number, peakX: number, isSet: boolean, peel: Peel): Wave {
+    const { spot, bed } = this;
+    const rand = (a: number, b: number) => a + rnd() * (b - a);
+    const breakZ = bed.findDepth(height / GAMMA);
+    const slope = bed.slope(breakZ);
+    const tide = tideShift(this.conditions, this.t) * Math.max(0.01, slope);
+    // Surf similarity: a steep bottom and a long swell make waves plunge, wind holds them up or knocks them down.
+    const xi = slope / Math.sqrt((2 * Math.PI * height) / (G * spot.period * spot.period));
+    const wind = 0.57 * (rollHollow(this.conditions, rnd) - 0.65);
+    const q = isSet ? Math.min(1, Math.max(0, (xi - 0.2) / 0.9 + wind)) : 0;
+    const angle = Math.tan(this.conditions.angle + rand(-0.03, 0.03));
+    const H0 = this.startHeight(height, tide);
+    const arr = () => new Float64Array(COLS);
+    const w: Wave = {
+      id: this.nextId++, height, peakX, isSet, setIndex: 0, setSize: 0, peel, q, tide, lag: 0, passed: false,
+      zb: arr(), H: arr(), age: arr().fill(-9), foam: arr(), broken: new Uint8Array(COLS), peeling: new Uint8Array(COLS).fill(1),
+      Hb: arr().fill(height), off: arr(), c: arr(), kf: arr(), kb: arr(), D: arr(), J: arr(), sigma: arr(), dip: arr(),
+    };
+    // The peel: how much later each column breaks, piled up outwards from the peak, with the odd stretch that goes all at once.
+    const tan = Math.tan((spot.peelAngle * Math.PI) / 180) * rand(0.9, 1.12);
+    const s2 = this.conditions.swell2;
+    for (const side of [-1, 1] as const) {
+      const closed = peel !== 0 && peel !== side;
+      const from = rnd() < spot.sectionChance ? rand(12, 34) : Infinity;
+      const to = from + rand(7, 15);
+      let off = 0;
+      for (let i = side > 0 ? 0 : COLS - 1; i >= 0 && i < COLS; i += side) {
+        const d = (X0 + i * DX - peakX) * side;
+        if (d <= 0) continue;
+        const flat = closed || (d > from && d < to);
+        off += Math.min(DX, d) * (flat ? SECTION_TAN : tan);
+        w.off[i] = off;
+      }
+    }
+    const phase = rand(0, 2 * Math.PI);
+    for (let i = 0; i < COLS; i++) {
+      const dx = X0 + i * DX - peakX;
+      const u = dx / 34;
+      let h = H0 * (0.8 + 0.2 * sech2(u));
+      // A second swell crossing this one leaves higher and lower stretches along the crest.
+      if (s2 && isSet) h *= 1 + 0.25 * s2.amp * Math.cos((2 * Math.PI * Math.sin(s2.angle) * dx) / s2.length + phase);
+      w.H[i] = h;
+      w.zb[i] = this.spawnZ + angle * dx;
+    }
+    shapeWave(w, bed);
+    this.waves.push(w);
+    return w;
+  }
+
+  /** Where a wave of this height breaks now, tide included. */
+  breaksAt(height: number): number {
+    const z = this.bed.findDepth(height / GAMMA);
+    return z + tideShift(this.conditions, this.t);
+  }
+
+  /** Nearest set wave still out to sea of the given point. */
+  nextSetWave(x: number, z: number): Wave | undefined {
     let best: Wave | undefined;
     let bestZ = -Infinity;
     for (const w of this.waves) {
       if (!w.isSet) continue;
-      const cz = crestZ(w, t);
+      const cz = crestAt(w, x);
       if (cz < z && cz > bestZ) {
         best = w;
         bestZ = cz;

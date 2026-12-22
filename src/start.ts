@@ -72,8 +72,8 @@ export class StartScreen {
         </div>
         <div class="ss-bottom">
           <button id="ss-play" class="primary">${t('Paddle out')}</button>
-          <p class="small ss-help">${t('Wait for the set, paddle into the <b>pocket</b> next to the peak (not on it), then ride away from the breaking lip.')}
-            <span class="keyboard-only">${t('<b>Arrows</b> paddle / steer, <b>up/down</b> step on the board while riding, <b>Space</b> power stroke, <b>H</b> hints, <b>Esc</b> settings.')}</span></p>
+          <p class="small ss-help">${t('Wait for the set just outside where it breaks. Face the beach, paddle until you <b>match the speed</b> of the wave, then carve along it and stay on the <b>ramp</b>, ahead of the foam.')}
+            <span class="keyboard-only">${t('<b>Left/right</b> turn and carve, <b>up</b> paddles and puts your weight forward (faster), <b>down</b> puts it back (slower), <b>Space</b> paddles hard, <b>Space + down</b> brakes with the paddle, <b>H</b> hints, <b>Esc</b> settings.')}</span></p>
         </div>
       </div>`;
     const q = <T extends HTMLElement = HTMLElement>(id: string) => root.querySelector<T>(id)!;

@@ -15,18 +15,36 @@ Open the printed URL. The UI is in English or Spanish, following the browser lan
 
 ## The game loop
 
-1. **Waiting for the wave.** Waves come in sets: 3 to 7 small ones, then a set of 4 or 5 that grow and then shrink again (with some randomness). Each set wave has a **peak** (where it breaks first) and two **pockets** on either side of the breaking section. Paddle with the arrow keys, hold `Space` for power strokes. Power strokes fill the tiredness bar and get slower the more tired you are. When the crest reaches you:
-   - in a pocket and not paddling into the peak: you are on, go to 2
-   - in the impact zone: wipeout if you sit still, are sideways to it, hit the unbroken lip nose-first, or the whitewater is too high; low fresh foam can be punched through nose-first (or shoves you in if it catches you from behind), and after a few seconds the foam has dissipated and rolls under you harmlessly
-   - sitting still in the pocket as it arrives also throws you
-   - anywhere else: the wave passes under you
-2. **Riding.** The camera drops in behind the board, on the flat water in front of the whitewater, looking into the face. The wave peels away from the peak and you ride away from the lip. `←`/`→` carve: the lean builds the longer you hold (fast ease-in, up to a very quick turn); past the mark on the Carve gauge the rail starts to catch and you have a moment to ease off before you fall. `↑`/`↓` lean toward the nose or tail, further the longer you hold, straight back to centre on release: nose = faster but turns less, tail = slower but turns more. `Space` paddles for extra speed on the face; get too far ahead of the wave and it lets you go (ride over, points kept).
-3. **End of the wave.** Either a section closes out in front of you (or the foam catches you from behind), you catch a rail, you climb over the back, you outrun the wave, or it fades out near the shore with no push left. Points depend on wave size, time on the face and how high in the pocket you ride.
-4. Press any key to paddle back out. Wipeouts cost extra energy.
+There is one motion model for sitting, paddling, catching and riding: a board of 3.2 m with a person on it, floating on moving water. Nothing decides that a wave is "caught"; the slope of the water pushes, and the board either keeps up or is left behind.
+
+1. **Waiting for the wave.** Waves come in sets: some small ones, then a set that grows and shrinks again. Each set wave breaks first at its **peak** and peels away from there. `←`/`→` turn the board (left and right as seen on the screen), `↑` paddles, `Space` paddles hard and tires you. Wait just outside the break, near the peak.
+2. **Catching it.** The wave pushes anywhere on its face, along the arrow drawn on the water: green when the board points along it, red when the push is wasted sideways. Face the beach and paddle until your speed matches the wave's. Near the peak the drop is steep and fast (weight back, or the nose digs in); on the shoulder there is less push. Too slow and it rolls under you.
+3. **Riding.** Straight ahead you outrun the wave and lose the ramp, so carve along it and stay on the steep part, ahead of the foam. On a wave the arrow of the way you are going climbs the face, the other one goes down it. `↑` puts the weight forward (faster, turns wider), `↓` back (slower, turns tighter), `Space` paddles, `Space`+`↓` drags the paddle as a brake.
+4. **End of the wave.** It fades, you ride it to the shore, you slip over the back, or you fall: nose dive, caught rail, hit by the lip, lost balance. A fall ends the run. Points depend on wave size, time on the face, turns and how close to the breaking edge you ride; whitewater pays little.
+
+Far inside with nothing coming, `R` (or the "Back out" button) takes you back to the lineup.
+
+The instruments:
+
+- **Speed** (bottom): your speed against the wave's while catching it, against the breaking edge's while riding. Keep the needle in the green.
+- **Safe / risk ring**: how near a fall is, and which kind.
+- **Ramp** (right edge): how high on the wave you are. Green is the part steep enough to carry you.
+- **Tips and the push arrow** are part of the hints (`H`).
 
 On phones and tablets an on-screen joystick (drag the knob, diagonals work), POWER button and Hints/Settings buttons replace the keyboard; tap the screen to paddle back out.
 
-The peak hint (two translucent blue arrows pulsing above the peak, pointing to the pockets; only one on a wave that peels one way) is on by default; Settings > Gameplay or `H` hides it. The water is clear enough to see the sand bottom: about 2 m deep out the back, ramping up to the beach. `Esc` opens settings.
+The peak hint (two translucent blue arrows above the peak, pointing the ways it peels), the push arrow and the tips are on by default; Settings > Gameplay or `H` hides them. `Esc` opens settings.
+
+## Physics and detail
+
+The simulation (`sim.ts`, `wave.ts`, `bed.ts`, `board.ts`) runs in fixed steps of 1/60 s, two board steps each, and knows nothing about graphics: the same keys give the same ride at every frame rate and quality. What it is based on is written up in `docs/physics`:
+
+- `wave-body.md`: how waves shoal, break and roll on, and the shape of their cross-section
+- `floating-board.md`, `planing-board.md`: the board with a person on it, afloat and planing
+- `surfing-dynamics.md`: the reference for the mechanics, from catching to falling
+- `water-detail.md`: how the water is drawn, and the quality levels
+
+The water is drawn from a small table with the state of the waves; the graphics card builds the surface, foam and ripples from it. Quality (Settings > Graphics, or `?q=low|medium|high|ultra`) sets the grid, texture layers, spray and pixels. "Auto" picks a level by device, and starts one lower next time if this one turned out too much. While playing, resolution and then spray are turned down when frames run long (`adaptive.ts`).
 
 ## Look
 
@@ -44,21 +62,24 @@ Pick the spot on the start screen (photo tiles; `public/spots`) or in settings:
 - **Chicama, Peru**: colours from the second photo (teal water, blue sky), waves twice the size (1.8–2.6 m), lulls of 1–2 small waves then long sets of 8–10. Every wave peels right only: everything on the left of the peak is whitewater, the only pocket is on the right.
 - **Praia do Rosa, Brazil** (Imbituba, Santa Catarina): characteristics from surf guides (brazilsurftravel.com, wannasurf.com, wavemasterai.com.br): sandy beach break, rights and lefts, 0.5–2.5 m, fast and powerful with quick sections and barrel potential, very consistent; the lefts at Rosa Norte are the longer, hollower ones. In the game: 1.2–2.0 m, lulls of 3–6 then sets of 4–7, peels fast, more sections/closeouts, 30% A-frames / 30% rights only / 40% lefts only. Water colours sampled from the Wikimedia Commons photo "Praia do Rosa Norte.jpg" (grey-teal water, clear blue sky, pale sand).
 - **Nazaré, Portugal** (Praia do Norte): the submarine canyon focuses the swell into huge A-frame peaks, mostly ridden as rights, thick and fast, with sets stacking up with little rest. In the game: 5–8 m, lulls of 2–4 then sets of 3–5, 35% A-frames / 50% rights only / 15% lefts only, grey-blue Atlantic water. Tile photo: Wikimedia Commons "Nazaré Praia Do Norte Big Wave (133367589).jpeg" (CC BY 3.0).
-- **Castelldefels, Spain**: Mediterranean beach break with knee-to-waist windswell, slow and crumbly, closes out a lot; the smallest waves in the game (0.55–0.8 m), lulls of 4–8 then sets of 3–4, 40% A-frames / 30% rights / 30% lefts, teal water over golden sand. Tile photo: Wikimedia Commons "Castelldefels beach (38517684145).jpg" (CC BY-SA 2.0).
+- **Castelldefels, Spain**: Mediterranean beach break with knee-to-waist windswell, slow and crumbly, closes out a lot; the smallest waves in the game (0.7–1 m), lulls of 4–8 then sets of 3–4, 40% A-frames / 30% rights / 30% lefts, teal water over golden sand. Tile photo: Wikimedia Commons "Castelldefels beach (38517684145).jpg" (CC BY-SA 2.0).
 
-A run is everything you catch until you fall (peak, closeout or the foam). When you fall, the run (waves and points) is sent under the name from the start screen to the leaderboard, which has Today / This week / This month / All time tabs (also behind "High scores" on the start screen). Scores are stored in SQLite by `server/index.mjs`, a small Node server (no dependencies, `node:sqlite`) that also serves the built game: `npm run build && npm start` (env `PORT`, `DB_PATH`, default `./data/scores.db`); in development `npm run server` next to `npm run dev`, Vite proxies `/api`. The Dockerfile runs it on port 80 with the database on a `/data` volume.
+A run is everything you catch until you fall. When you fall, the run (waves and points) is sent under the name from the start screen to the leaderboard, which has Today / This week / This month / All time tabs (also behind "High scores" on the start screen). Scores are stored in SQLite by `server/index.mjs`, a small Node server (no dependencies, `node:sqlite`) that also serves the built game: `npm run build && npm start` (env `PORT`, `DB_PATH`, default `./data/scores.db`); in development `npm run server` next to `npm run dev`, Vite proxies `/api`. The Dockerfile runs it on port 80 with the database on a `/data` volume.
 
-The start screen (`src/start.ts`) picks the surfer (the face photos in `public/faces` are mapped onto the head), board and paddle; settings add three drawn faces, a photo of your own face, and three body shapes (`src/looks.ts`). Surfers (name + colours) and spots (name, wave height range, how fast it peels, how often it closes out, rights/lefts share, waves per set, water colours) are editable and saved in the browser (`localStorage`). "Reset to defaults" restores the built-in roster in `src/roster.ts`.
+The start screen (`src/start.ts`) picks the surfer (the face photos in `public/faces` are mapped onto the head), board and paddle; settings add three drawn faces, a photo of your own face, and three body shapes (`src/looks.ts`). Surfers (name + colours) and spots (name, wave height range, its peel angle, how often it closes out, rights/lefts share, waves per set, water colours) are editable and saved in the browser (`localStorage`). "Reset to defaults" restores the built-in roster in `src/roster.ts`.
 
 ## Code map
 
-- `src/wave.ts`: set scheduler, wave parameters, breaking fronts, the cross-section of the wave and its lip, height field
+- `src/sim.ts`: the game without its pictures: waves, board, what counts as a ride and how it ends
+- `src/wave.ts`, `src/bed.ts`: wave model, its cross-section and lip, the water a board feels, sets; the sea floor of a spot
+- `src/board.ts`: the board and its rider: floating, planing, turning, paddling, balance
 - `src/conditions.ts`: swell angle, current and wind for the session
-- `src/sea.ts`: the sea mesh with the pitching lip and the whitewater (vertex colours for face / deep water / foam)
+- `src/sea.ts`, `src/foam.ts`, `src/wake.ts`: the drawn sea and its shaders, drifting foam, the board's wake
 - `src/spray.ts`: spray off the lip and the whitewater, wind-blown spindrift
+- `src/quality.ts`, `src/adaptive.ts`: levels of detail, and keeping the frame rate up
 - `src/surfer.ts`: paddler rig (photo-based board deck, crouched riding pose, paddle)
 - `src/body.ts`, `src/body-data.ts`: the skinned body, its wetsuit, skin and hair materials
-- `src/game.ts`: the four phases, takeoff rules, ride dynamics, camera
+- `src/game.ts`: the four phases, controls, camera, readings for the instruments
 - `src/hud.ts`, `src/settings.ts`: UI; `src/scores.ts`: leaderboard client; `server/index.mjs`: static files + `/api/scores` on SQLite
 - `src/palette.ts`, `src/roster.ts`, `src/looks.ts`: colours, the surfer/spot roster and the face/body/board/paddle options
 

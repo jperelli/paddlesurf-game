@@ -61,16 +61,16 @@ export function tideRising(c: Conditions, t: number): boolean {
  * How hollow a wave breaks (0.3 crumbly spilling .. 1 plunging). Offshore wind holds the face up;
  * onshore wind makes it crumble early.
  */
-export function rollHollow(c: Conditions): number {
+export function rollHollow(c: Conditions, rnd: () => number = random): number {
   let base: number;
-  if (c.windZ < -1) base = rand(0.8, 1);
-  else if (c.windZ > 1) base = rand(0.3, 0.55);
-  else base = rand(0.6, 0.9);
-  return Math.min(1, Math.max(0.3, base + rand(-0.08, 0.08)));
+  if (c.windZ < -1) base = rand(0.8, 1, rnd);
+  else if (c.windZ > 1) base = rand(0.3, 0.55, rnd);
+  else base = rand(0.6, 0.9, rnd);
+  return Math.min(1, Math.max(0.3, base + rand(-0.08, 0.08, rnd)));
 }
 
-function rand(a: number, b: number): number {
-  return a + random() * (b - a);
+function rand(a: number, b: number, rnd: () => number = random): number {
+  return a + rnd() * (b - a);
 }
 
 function sign(): number {
@@ -93,7 +93,7 @@ export function rollConditions(preset: Preset = 'random'): Conditions {
           amp: rand(0.15, 0.3),
           angle: (random() < 0.5 ? -1 : 1) * rand(0.35, 0.7),
           length: rand(22, 34),
-          period: rand(7, 11),
+          period: rand(5, 7),
         }
       : null;
   const hour = rand(7, 19);

@@ -1,5 +1,5 @@
 import type { Game } from './game';
-import { isSaved, saveQuality } from './quality';
+import { QUALITIES, isSaved, saveQuality, type Quality } from './quality';
 import { BOARDS, BODIES, FACES, PADDLES, photoToDataUrl } from './looks';
 import { KEY_LABELS, SURFER_KEYS, WATER_KEYS, type PaletteKey, type SurferPalette, type WaterPalette } from './palette';
 import { resetRoster, saveRoster, type Roster } from './roster';
@@ -43,9 +43,9 @@ export class SettingsPanel {
         <input id="st-spot-name" placeholder="${t('Spot name')}" />
         <button id="st-spot-add">${t('Add spot')}</button>
         <div class="grid">
-          <label>${t('Min height (m)')} <input id="st-minh" type="number" step="0.1" min="0.5" max="4" /></label>
-          <label>${t('Max height (m)')} <input id="st-maxh" type="number" step="0.1" min="0.5" max="4" /></label>
-          <label>${t('Peel speed (m/s)')} <input id="st-peel" type="number" step="0.1" min="1" max="8" /></label>
+          <label>${t('Min height (m)')} <input id="st-minh" type="number" step="0.1" min="0.7" max="9" /></label>
+          <label>${t('Max height (m)')} <input id="st-maxh" type="number" step="0.1" min="0.7" max="9" /></label>
+          <label>${t('Peel angle (°, higher = slower)')} <input id="st-peel" type="number" step="1" min="35" max="75" /></label>
           <label>${t('Closeout chance')} <input id="st-section" type="number" step="0.05" min="0" max="1" /></label>
           <label>${t('Rights only (share)')} <input id="st-right" type="number" step="0.05" min="0" max="1" /></label>
           <label>${t('Lefts only (share)')} <input id="st-left" type="number" step="0.05" min="0" max="1" /></label>
@@ -59,7 +59,8 @@ export class SettingsPanel {
       </section>
       <section>
         <h3>${t('Graphics')}</h3>
-        <label>${t('Quality')} <select id="st-quality"><option value="high">${t('High: full water detail, all the spray')}</option><option value="low">${t('Low: smoother on phones')}</option></select></label>
+        <label>${t('Quality')} <select id="st-quality"><option value="">${t('Auto: picked for this device')}</option><option value="low">${t('Low: old phones, no graphics card')}</option><option value="medium">${t('Medium: phones and laptops')}</option><option value="high">${t('High: a graphics card')}</option><option value="ultra">${t('Ultra: a fast graphics card')}</option></select></label>
+        <p class="small">${t('Changes how the water looks, never how it behaves.')}</p>
         <p class="small" id="st-quality-note"></p>
       </section>
       <section>
@@ -93,6 +94,8 @@ export class SettingsPanel {
   toggle(force?: boolean): void {
     this.open = force ?? !this.open;
     this.root.classList.toggle('hidden', !this.open);
+    this.game.paused = this.open;
+    this.game.input.releaseAll();
     if (this.open) this.q<HTMLInputElement>('#st-hints').checked = this.game.hint;
   }
 
@@ -108,13 +111,14 @@ export class SettingsPanel {
     const hints = this.q<HTMLInputElement>('#st-hints');
     hints.onchange = () => this.game.setHint(hints.checked);
     const qsel = this.q<HTMLSelectElement>('#st-quality');
-    qsel.value = this.game.quality;
+    qsel.value = isSaved() ? this.game.quality : '';
     this.q('#st-quality-note').textContent = isSaved()
       ? t('Using {q} quality.', { q: t(this.game.quality) })
       : t('Picked {q} for this device. Changing it reloads the page (your spot, conditions and session code are kept in the link).', { q: t(this.game.quality) });
     qsel.onchange = () => {
-      const v = qsel.value === 'low' ? 'low' : 'high';
-      saveQuality(v);
+      saveQuality(QUALITIES.find((k): k is Quality => k === qsel.value) ?? null);
+      // The link names the spot by its place in the list.
+      saveRoster(this.roster);
       const u = new URL(location.href);
       u.searchParams.delete('q');
       location.href = u.toString();
@@ -173,17 +177,26 @@ export class SettingsPanel {
       this.renderPicks();
       this.q('#st-face-note').textContent = '';
     };
-    type NumKey = 'minHeight' | 'maxHeight' | 'peelSpeed' | 'sectionChance' | 'rightOnly' | 'leftOnly' | 'setMin' | 'setMax';
+    type NumKey = 'minHeight' | 'maxHeight' | 'peelAngle' | 'sectionChance' | 'rightOnly' | 'leftOnly' | 'setMin' | 'setMax';
     const num = (id: string, key: NumKey) => {
       this.q<HTMLInputElement>(id).onchange = (e) => {
-        const v = Number((e.target as HTMLInputElement).value);
-        if (Number.isFinite(v)) this.spot[key] = v;
-        this.apply();
+        const el = e.target as HTMLInputElement;
+        if (el.value !== '') {
+          const v = Math.min(Number(el.max), Math.max(Number(el.min), Number(el.value)));
+          const s = this.spot;
+          s[key] = el.step === '1' ? Math.round(v) : v;
+          if (key === 'minHeight') s.maxHeight = Math.max(s.maxHeight, v);
+          else if (key === 'maxHeight') s.minHeight = Math.min(s.minHeight, v);
+          else if (key === 'setMin') s.setMax = Math.max(s.setMax, s.setMin);
+          else if (key === 'setMax') s.setMin = Math.min(s.setMin, s.setMax);
+          this.apply();
+        }
+        this.render();
       };
     };
     num('#st-minh', 'minHeight');
     num('#st-maxh', 'maxHeight');
-    num('#st-peel', 'peelSpeed');
+    num('#st-peel', 'peelAngle');
     num('#st-section', 'sectionChance');
     num('#st-right', 'rightOnly');
     num('#st-left', 'leftOnly');
@@ -227,7 +240,7 @@ export class SettingsPanel {
     this.q<HTMLInputElement>('#st-spot-name').value = this.spot.name;
     this.q<HTMLInputElement>('#st-minh').value = String(this.spot.minHeight);
     this.q<HTMLInputElement>('#st-maxh').value = String(this.spot.maxHeight);
-    this.q<HTMLInputElement>('#st-peel').value = String(this.spot.peelSpeed);
+    this.q<HTMLInputElement>('#st-peel').value = String(this.spot.peelAngle);
     this.q<HTMLInputElement>('#st-section').value = String(this.spot.sectionChance);
     this.q<HTMLInputElement>('#st-right').value = String(this.spot.rightOnly);
     this.q<HTMLInputElement>('#st-left').value = String(this.spot.leftOnly);

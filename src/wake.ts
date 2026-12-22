@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { WaterPalette } from './palette';
-import { brokenAmount, crestZAt, seaPointAt, type SeaPoint, type SpotConfig, type Wave } from './wave';
+import { newWater, sampleWater, type Wave } from './wave';
 
 export interface WakePoint {
   x: number;
@@ -104,7 +104,7 @@ class Ribbon {
 
 const _l = new THREE.Vector3();
 const _r = new THREE.Vector3();
-const _p: SeaPoint = { y: 0, z: 0 };
+const _p = newWater();
 
 /** Foam trail plus the two diverging Kelvin-wake arms behind a moving board. */
 export class Wake {
@@ -133,7 +133,7 @@ export class Wake {
     this.lastZ = Number.NaN;
   }
 
-  update(t: number, x: number, z: number, heading: number, speed: number, waves: Wave[], spot: SpotConfig): void {
+  update(t: number, x: number, z: number, heading: number, speed: number, waves: Wave[]): void {
     const pts = this.points;
     while (pts.length && t - pts[0].t > WAKE_LIFE) pts.shift();
 
@@ -154,23 +154,20 @@ export class Wake {
       const p = pts[i];
       const age = t - p.t;
       // Whitewater rolling over it wipes the wake out.
-      let clean = 1;
-      for (const w of waves) {
-        if (Math.abs(p.z - crestZAt(w, p.x, t)) < 2 * w.length) clean = Math.min(clean, 1 - brokenAmount(w, p.x, t, spot));
-      }
+      const clean = 1 - sampleWater(waves, p.x, p.z, t, _p).foam;
       const f = clean * clean * Math.max(0, 1 - age / WAKE_LIFE);
       const px = -p.hz;
       const pz = p.hx;
       const strength = Math.min(1, p.speed / 2.5);
 
       const half = 0.32 + age * 0.45;
-      this.setPair(this.foam, i, p.x, p.z, px, pz, half, 0, f * f * strength * 0.7, t, waves, spot);
+      this.setPair(this.foam, i, p.x, p.z, px, pz, half, 0, f * f * strength * 0.7, t, waves);
 
       const lateral = 0.5 + age * p.speed * KELVIN;
       const w = 0.2 + age * 0.12;
       const a = f * f * strength * 0.4;
-      this.setPair(this.arms[0], i, p.x, p.z, px, pz, w, lateral, a, t, waves, spot);
-      this.setPair(this.arms[1], i, p.x, p.z, px, pz, w, -lateral, a, t, waves, spot);
+      this.setPair(this.arms[0], i, p.x, p.z, px, pz, w, lateral, a, t, waves);
+      this.setPair(this.arms[1], i, p.x, p.z, px, pz, w, -lateral, a, t, waves);
     }
     this.foam.finish(pts.length, t);
     this.arms[0].finish(pts.length, t);
@@ -179,16 +176,14 @@ export class Wake {
 
   private setPair(
     rib: Ribbon, i: number, x: number, z: number, px: number, pz: number,
-    half: number, offset: number, a: number, t: number, waves: Wave[], spot: SpotConfig,
+    half: number, offset: number, a: number, t: number, waves: Wave[],
   ): void {
     const cx = x + px * offset;
     const cz = z + pz * offset;
     _l.set(cx - px * half, 0, cz - pz * half);
     _r.set(cx + px * half, 0, cz + pz * half);
     for (const v of [_l, _r]) {
-      seaPointAt(waves, v.x, v.z, t, spot, _p);
-      v.y = _p.y + LIFT;
-      v.z = _p.z;
+      v.y = sampleWater(waves, v.x, v.z, t, _p).y + LIFT;
     }
     rib.set(i, _l, _r, a);
   }

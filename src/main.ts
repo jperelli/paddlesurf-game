@@ -103,20 +103,19 @@ function frame(now: number): void {
     shownSpot = game.spot;
     shownSurfer = game.surfer;
     start.render();
+    syncUrl();
   }
   hud.update(
     {
       phase: game.phase,
-      fatigue: game.fatigue,
-      stance: game.stance,
-      carve: Math.abs(game.ride?.steer ?? 0),
-      edge: game.ride?.edge ?? 0,
+      fatigue: game.sim.board.fatigue,
       score: game.score,
       caught: game.caught,
       setLabel: starting ? '' : game.setLabel(),
       surfer: game.surfer.name,
       spot: game.spot.name,
       ridePoints: game.ride?.points ?? 0,
+      gauges: game.gauges(),
     },
     now,
   );

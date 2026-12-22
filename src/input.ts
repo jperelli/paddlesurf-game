@@ -19,6 +19,10 @@ export class Input {
     this.down.add(code);
   }
 
+  releaseAll(): void {
+    this.down.clear();
+  }
+
   release(code: string): void {
     this.down.delete(code);
   }

@@ -19,6 +19,7 @@ export class TouchControls {
       <div class="stick" id="stick"><div class="stick-ring"><span>▲</span><span>▶</span><span>▼</span><span>◀</span></div><div class="stick-knob"></div></div>
       <button class="tbtn power" data-code="Space">${t('POWER')}</button>
       <div class="tmenu">
+        <button class="tbtn small return" data-tap="KeyR">${t('Back out')}</button>
         <button class="tbtn small" data-tap="KeyH">${t('Hints')}</button>
         <button class="tbtn small" data-settings>${t('Settings')}</button>
       </div>`;
@@ -43,11 +44,13 @@ export class TouchControls {
     }
     this.bindStick(root.querySelector<HTMLElement>('#stick')!, input);
 
-    root.querySelector<HTMLButtonElement>('button[data-tap]')!.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      input.press('KeyH');
-      input.release('KeyH');
-    });
+    for (const btn of root.querySelectorAll<HTMLButtonElement>('button[data-tap]')) {
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        input.press(btn.dataset.tap!);
+        input.release(btn.dataset.tap!);
+      });
+    }
     root.querySelector<HTMLButtonElement>('button[data-settings]')!.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       settings.toggle();
