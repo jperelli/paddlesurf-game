@@ -18,6 +18,7 @@ export class TouchControls {
     root.innerHTML = `
       <div class="stick" id="stick"><div class="stick-ring"><span>▲</span><span>▶</span><span>▼</span><span>◀</span></div><div class="stick-knob"></div></div>
       <button class="tbtn power" data-code="Space">${t('POWER')}</button>
+      <button class="tbtn rope" data-tap="KeyT"><span>${t('ROPE')}</span><span>${t('LET GO')}</span></button>
       <div class="tmenu">
         <button class="tbtn small return" data-tap="KeyR">${t('Back out')}</button>
         <button class="tbtn small" data-tap="KeyH">${t('Hints')}</button>

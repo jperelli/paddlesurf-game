@@ -118,6 +118,7 @@ export function defaultRoster(): Roster {
         lullMax: 4,
         setMin: 3,
         setMax: 5,
+        tow: true,
         water: { ...NAZARE_WATER },
         photo: 'spots/nazare.jpg',
       },
@@ -183,6 +184,8 @@ export function loadRoster(): Roster {
       if (!s.look) s.look = defaultLook(i);
     });
     refit(parsed);
+    // Saved before there was a jet ski.
+    for (const s of parsed.spots) if (s.photo === 'spots/nazare.jpg') s.tow ??= true;
     return parsed;
   } catch {
     return defaultRoster();

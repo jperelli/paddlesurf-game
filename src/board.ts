@@ -49,6 +49,8 @@ export interface Controls {
   /** -1 weight back .. 1 weight forward and easy strokes. */
   fore: number;
   power: boolean;
+  /** Pull of a tow rope (m/s²) along x and z, and the way it leads (rad), while its handle is held. */
+  tow?: { x: number; z: number; way: number } | null;
 }
 
 export type Blade = 'none' | 'stroke' | 'sweep' | 'back' | 'brake';
@@ -258,8 +260,9 @@ export class Board {
     this.load = up / G;
 
     // ---- velocity through the water, in board axes lying in the surface
-    this.vx += Fx * dt;
-    this.vz += Fz * dt;
+    const tow = ctl.tow;
+    this.vx += (Fx + (tow?.x ?? 0)) * dt;
+    this.vz += (Fz + (tow?.z ?? 0)) * dt;
     const J = 1 + gx * gx + gz * gz;
     const rj = 1 / Math.sqrt(J);
     const nx = -gx * rj;
@@ -296,7 +299,13 @@ export class Board {
     const need = Math.abs(V * omega);
     const grip = need > hold ? hold / need : 1;
     // The blade turns the board where it lies; the water catching it side-on does too.
-    const sweep = steer * ((ctl.power ? 1.15 : 0.85) * (1 - lam) + (ctl.power ? 0.6 * lam : 0));
+    let sweep = steer * ((ctl.power ? 1.15 : 0.85) * (1 - lam) + (ctl.power ? 0.6 * lam : 0));
+    if (tow) {
+      // Hands on the rope: no blade to turn with, but the feet keep the nose to the pull.
+      const off = tow.way - this.heading;
+      const tight = smoothstep(0, 1.2, Math.hypot(tow.x, tow.z));
+      sweep = clamp(2.5 * Math.atan2(Math.sin(off), Math.cos(off)), -1.6, 1.6) * Math.max(tight, 0.6 * (1 - lam)) * (1 - 0.7 * Math.abs(ctl.turn));
+    }
     const vSide = twist / ss;
     this.yawV += (sweep + clamp(vSide, -1, 1) * (0.4 - 0.25 * lam) - this.yawV) * (1 - Math.exp(-(sweep ? 5 : 3) * dt));
     const turn = omega * dt;
@@ -402,7 +411,9 @@ export class Board {
     let period = 1.25;
     let blade = 3.4;
     this.blade = 'none';
-    if (ctl.power && ctl.fore < 0) {
+    if (ctl.tow) {
+      // The arms are busy.
+    } else if (ctl.power && ctl.fore < 0) {
       this.blade = fast > 0.5 ? 'brake' : 'back';
       peak = -90 * (1 - fast);
       period = 1.1;
@@ -458,13 +469,17 @@ export class Board {
     const tired = this.fatigue;
     const crouch = Math.max(this.planing, 0.6 * foam);
     // What shakes the rider: the deck's own acceleration, less what they do on purpose, and half the tilt of the water.
-    const dF = -(ax * fx + az * fz - 0.7 * thrust) - 0.5 * G * Sf;
-    const dE = -(ax * fz - az * fx - carve) - 0.5 * G * Se;
+    // Against a rope they lean back.
+    const tx = 0.85 * (ctl.tow?.x ?? 0);
+    const tz = 0.85 * (ctl.tow?.z ?? 0);
+    const dF = -(ax * fx + az * fz - 0.7 * thrust - (tx * fx + tz * fz)) - 0.5 * G * Sf;
+    const dE = -(ax * fz - az * fx - carve - (tx * fz - tz * fx)) - 0.5 * G * Se;
     this.slowF += ((dF - this.slowF) * dt) / SETTLE;
     this.slowE += ((dE - this.slowE) * dt) / SETTLE;
     const w0 = Math.sqrt(G / (RIDER_H - 0.25 * crouch));
     const tau = 0.13 * (1 + 0.6 * tired);
-    const firm = 1 - 0.25 * tired;
+    // A handle to hold on to is worth a wider stance.
+    const firm = (1 - 0.25 * tired) * (ctl.tow ? 1.6 : 1);
     // Weight back braces against the foam hitting from behind.
     const limF = (REACH_F + 0.12 * crouch + 0.08 * Math.max(0, -this.fore)) * firm;
     const limE = (REACH_E + 0.06 * this.planing + 0.05 * crouch + (ctl.power ? 0.03 : 0)) * firm + (this.brace > 0 ? 0.11 : 0);
@@ -485,7 +500,7 @@ export class Board {
       if (R[k] >= 1) this.fell = k;
     };
     this.fell = null;
-    follow('pearl', Math.max(0, dip / T - 0.6) * smoothstep(2, 4, wf), 0.3, 0.5);
+    follow('pearl', Math.max(0, dip / T - (ctl.tow ? 1.1 : 0.6)) * smoothstep(2, 4, wf), 0.3, 0.5);
     const slide = (Math.abs(this.slip) / 0.31) * 0.85 * smoothstep(2.5, 4.5, V) * (1 - foam);
     const tilt = Math.abs(this.lean) / (0.3 + 0.75 * smoothstep(2, 6.5, V)) * smoothstep(1.5, 3, V);
     follow('rail', Math.max(slide, tilt), 0.35, 0.5);

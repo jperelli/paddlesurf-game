@@ -3,6 +3,7 @@
 
 import { Board, type Cause, type Controls } from './board';
 import type { Conditions } from './conditions';
+import { JetSki, type Outlook } from './jetski';
 import {
   STEP,
   WaveScheduler,
@@ -56,11 +57,14 @@ interface Try {
 export type SimEvent =
   | { kind: 'ride'; dir: 1 | -1 }
   | { kind: 'missed'; why: 'small' | 'flat' | 'aim' | 'idle' | 'slow' | 'foam' | 'let go'; short: number; set: boolean }
+  | { kind: 'tow'; what: 'coming' | 'grab' | 'late' | 'early' | 'off' | 'go' | 'torn' }
   | { kind: 'end'; reason: EndReason; wave: Wave | null };
 
 export class Sim {
   readonly waves: WaveScheduler;
   readonly board = new Board();
+  /** The jet ski, at spots that have one. */
+  ski: JetSki | null = null;
   conditions: Conditions;
   /** Rides are only looked for, and falls only count, while playing. */
   live = false;
@@ -115,6 +119,51 @@ export class Sim {
     this.keep = 0;
     this.tries.clear();
     this.board.place(x, this.lineupZ, Math.PI, this.sample);
+    this.ropeT = -9;
+    this.ski = this.waves.spot.tow ? (this.ski ?? new JetSki()) : null;
+    this.ski?.place(this.board, this.sample);
+  }
+
+  /** What the pilot of the jet ski sees. */
+  private readonly outlook: Outlook = ((sim: Sim) => ({
+    get waves() {
+      return sim.waves.waves;
+    },
+    breaksAt: (h: number) => sim.waves.breaksAt(h),
+    get biggest() {
+      return sim.waves.spot.maxHeight;
+    },
+    get riding() {
+      return !!sim.ride;
+    },
+    get lastPeakX() {
+      return sim.waves.lastSetPeakX;
+    },
+    nextSetWave: (x: number, z: number) => sim.waves.nextSetWave(x, z),
+  }))(this);
+
+  /** When a hand last closed or opened on the rope: a double tap, or a key still being pumped, is not another. */
+  private ropeT = -9;
+
+  /** The one tap: takes the handle of the tow rope, or lets it go. */
+  tapRope(): void {
+    const { ski } = this;
+    if (!ski || !this.live || this.ride || this.t - this.ropeT < 0.4) return;
+    if (ski.held) {
+      this.ropeT = this.t;
+      const what = ski.ready ? 'go' : ski.state === 'bail' ? 'late' : ski.state === 'whip' ? 'early' : 'off';
+      ski.letGo();
+      // What the rope did for them is no try of their own.
+      this.tries.clear();
+      this.events.push({ kind: 'tow', what });
+    } else if (ski.inReach(this.board)) {
+      this.ropeT = this.t;
+      ski.grab();
+      this.events.push({ kind: 'tow', what: 'grab' });
+    } else {
+      ski.asked = true;
+      this.events.push({ kind: 'tow', what: 'coming' });
+    }
   }
 
   /** One step with nobody playing: the waves go by and the board stays where it is. */
@@ -125,16 +174,18 @@ export class Sim {
     // The place to wait depends on the coming wave: drift there.
     const { x, z } = this.board;
     this.board.place(x, z + Math.max(-0.02, Math.min(0.02, this.lineupZ - z)), Math.PI, this.sample);
+    this.ski?.step(this.board, this.outlook, this.sample);
   }
 
   /** One wave step, two of the board. */
   step(ctl: Controls): void {
     this.waves.step();
     const b = this.board;
+    const { ski } = this;
     for (const lag of [STEP / 2, 0]) {
       this.lag = lag;
       this.waves.setLag(lag);
-      b.step(ctl, this.sample);
+      b.step(ski?.held ? { ...ctl, power: false, tow: ski.pull(b) } : ctl, this.sample);
       if (b.fell && this.t < this.safeUntil) b.calm();
       if (b.fell && this.live) {
         this.finish(b.fell);
@@ -144,14 +195,26 @@ export class Sim {
     // The water turns to treacle over the last metres before the limits.
     b.x = hem(b.x, b.vx, -X_MAX, X_MAX);
     b.z = hem(b.z, b.vz, this.waves.spawnZ + 32, Z_IN);
+    if (ski) {
+      const had = ski.held;
+      ski.step(b, this.outlook, this.sample);
+      if (ski.held && !had) {
+        this.ropeT = this.t;
+        this.events.push({ kind: 'tow', what: 'grab' });
+      }
+      if (ski.torn) this.events.push({ kind: 'tow', what: 'torn' });
+    }
     if (!this.live) return;
-    if (this.ride) this.score(this.ride);
+    if (ski?.held) this.tries.clear();
+    else if (this.ride) this.score(this.ride);
     else this.watch(ctl);
     this.lastHeading = b.heading;
   }
 
   private finish(reason: EndReason): void {
     this.live = false;
+    if (this.ski?.held) this.ski.letGo();
+    if (this.ski) this.ski.asked = false;
     this.events.push({ kind: 'end', reason, wave: this.ride?.wave ?? this.board.water.wave });
   }
 
@@ -179,6 +242,7 @@ export class Sim {
       const dir = Math.abs(b.vx) > 0.6 ? sign(b.vx) : w.peel || sign(b.x - w.peakX);
       this.ride = { wave: w, dir, time: 0, points: 0, foamTime: 0 };
       this.keep = 0;
+      if (this.ski) this.ski.asked = false;
       this.tries.delete(w.id);
       this.events.push({ kind: 'ride', dir });
       return;

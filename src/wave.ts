@@ -58,6 +58,8 @@ export interface SpotConfig {
   lullMax: number;
   setMin: number;
   setMax: number;
+  /** Too fast to paddle for: there is a jet ski that tows into the waves. */
+  tow?: boolean;
 }
 
 export interface Wave {

@@ -101,7 +101,7 @@ export class Hud {
         <p class="small">${t('Best runs: waves and points in one session without falling.')}</p>
         <div id="hud-board-list"></div>
       </div>
-      <div class="panel bottom controls keyboard-only">${t('←→ turn · ↑ paddle / weight forward · ↓ weight back · Space paddle hard · Space+↓ brake · H hints · Esc settings')}</div>
+      <div class="panel bottom controls keyboard-only">${t('←→ turn · ↑ paddle / weight forward · ↓ weight back · Space paddle hard · Space+↓ brake<span class="rope-key"> · T or click: tow rope</span> · H hints · Esc settings')}</div>
     `;
     const q = (id: string) => root.querySelector<HTMLElement>(id)!;
     this.phaseEl = q('#hud-phase');
@@ -172,6 +172,9 @@ export class Hud {
     const dt = Math.min(0.1, (now - this.lastT) / 1000);
     this.lastT = now;
     document.body.classList.toggle('can-return', g.canReturn);
+    document.body.classList.toggle('has-rope', g.rope !== null);
+    document.body.classList.toggle('on-rope', g.rope === 'held' || g.rope === 'ready');
+    document.body.classList.toggle('rope-ready', g.rope === 'ready');
     this.gaugesEl.classList.toggle('hidden', !g.risk);
     this.rampEl.classList.toggle('hidden', !g.ramp);
     this.tipEl.textContent = g.tip;
@@ -214,6 +217,7 @@ export class Hud {
   flash(text: string, ms = 3000): void {
     this.msgEl.textContent = text;
     this.msgEl.classList.add('show');
+    this.msgEl.classList.toggle('long', text.length > 70);
     this.msgTimer = performance.now() + ms;
   }
 

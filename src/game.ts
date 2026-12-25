@@ -2,14 +2,16 @@ import * as THREE from 'three';
 import { Input } from './input';
 import { Sea } from './sea';
 import { SkyDome } from './sky';
-import { Wake } from './wake';
+import { WAKE_SIZE, Wake } from './wake';
 import { Spray } from './spray';
 import { SurferRig } from './surfer';
+import { SkiRig, type SkiPose } from './skirig';
 import { Film, onFilm } from './film';
 import { lookKey } from './looks';
 import { STEP, crestAt, newColumn, peelLabel, peelSpeed, seaHeightAt, waveColumn } from './wave';
 import { Sim, WIPEOUTS, wrap, type EndReason, type Ride, type SimEvent } from './sim';
 import type { Board, Cause, Controls } from './board';
+import type { SkiState } from './jetski';
 import type { Spot, Surfer } from './roster';
 import type { Hud } from './hud';
 import { describeConditions, rollConditions, tideRising, type Conditions, type Preset } from './conditions';
@@ -49,11 +51,15 @@ export interface Gauges {
   tip: string;
   /** Far inside with nothing coming: a key takes the paddler back out. */
   canReturn: boolean;
+  /** The tow rope: in reach or on call, held, or held and time to let go. */
+  rope: 'free' | 'held' | 'ready' | null;
 }
 
 /** The parts of the board's state that are drawn between two steps. */
 type Pose = Pick<Board, 'x' | 'z' | 'y' | 'heading' | 'pitch' | 'roll' | 'lean'>;
 const poseOf = (b: Pose): Pose => ({ x: b.x, z: b.z, y: b.y, heading: b.heading, pitch: b.pitch, roll: b.roll, lean: b.lean });
+
+const skiPoseOf = (s: SkiPose): SkiPose => ({ x: s.x, y: s.y, z: s.z, heading: s.heading, pitch: s.pitch, roll: s.roll });
 
 /** Extra height (m) of the board as drawn, against the chop. */
 const FREEBOARD = 0.03;
@@ -68,12 +74,16 @@ export class Game {
   readonly sea: Sea;
   private spray: Spray;
   rig: SurferRig;
+  /** Built the first time a spot has a jet ski. */
+  private ski: SkiRig | null = null;
   readonly film = new Film();
   private rigKey: string;
   private hemi: THREE.HemisphereLight;
   private sun: THREE.DirectionalLight;
   private skyDome: SkyDome;
   private wake = new Wake();
+  /** The way the chest faces on the tow rope. */
+  private stance: 1 | -1 = 1;
   /** Half strokes of the paddle so far. */
   private beat = -1;
   private hintGroup = new THREE.Group();
@@ -100,6 +110,8 @@ export class Game {
   /** The board as drawn, between the last two steps. */
   private pose: Pose;
   private before: Pose;
+  private skiPose: SkiPose | null = null;
+  private skiBefore: SkiPose | null = null;
   private lag = 0;
   /** Settings are open: everything stands still. */
   paused = false;
@@ -230,6 +242,11 @@ export class Game {
     const { sim } = this;
     sim.waves.setSpot(spot);
     this.sea.setSpot(sim.waves.bed, sim.waves.spawnZ, sim.waves.breakZ);
+    if (spot.tow && !this.ski) {
+      this.ski = new SkiRig(DETAIL[this.quality]);
+      onFilm(this.ski.group);
+      this.scene.add(this.ski.group);
+    }
     if (moved) {
       sim.waves.reset(this.conditions);
       this.sea.patches.clear();
@@ -322,6 +339,8 @@ export class Game {
     this.wake.clear();
     this.lag = 0;
     this.before = this.pose = poseOf(this.sim.board);
+    this.skiBefore = this.skiPose = this.sim.ski && skiPoseOf(this.sim.ski);
+    this.ski?.clear();
   }
 
   update(dt: number): void {
@@ -332,6 +351,12 @@ export class Game {
     if (input.wasPressed('KeyR') && this.canReturn()) {
       this.toLineup(this.backAt());
       this.hud.flash(tr('Back in the lineup.'), 2500);
+    }
+
+    if (this.phase === 'waiting' && !this.paused) {
+      // A tap anywhere takes the rope and lets it go; so does the key that otherwise paddles hard, once the hands are full.
+      const held = this.sim.ski?.held;
+      if (input.wasPressed('KeyT') || input.wasPressed('Tap') || (held && input.wasPressed('Space'))) this.sim.tapRope();
     }
 
     this.simulate(dt);
@@ -369,6 +394,7 @@ export class Game {
     let behind = dt - this.lag;
     while (behind > 1e-9) {
       this.before = poseOf(sim.board);
+      this.skiBefore = sim.ski && skiPoseOf(sim.ski);
       if (this.phase === 'start') sim.idle();
       else sim.step(ctl);
       behind -= STEP;
@@ -389,6 +415,15 @@ export class Game {
       pitch: mix(a.pitch, b.pitch),
       roll: mix(a.roll, b.roll),
       lean: mix(a.lean, b.lean),
+    };
+    const [c, d] = [this.skiBefore, sim.ski];
+    this.skiPose = c && d && {
+      x: mix(c.x, d.x),
+      y: mix(c.y, d.y),
+      z: mix(c.z, d.z),
+      heading: c.heading + wrap(d.heading - c.heading) * k,
+      pitch: mix(c.pitch, d.pitch),
+      roll: mix(c.roll, d.roll),
     };
   }
 
@@ -421,6 +456,8 @@ export class Game {
         this.caught--;
       }
       if (e.set) this.hud.flash(missed(e.why, e.short), 4000);
+    } else if (e.kind === 'tow') {
+      this.hud.flash(tr(TOW_WORDS[e.what]), 2500);
     } else {
       this.finish(e.reason);
     }
@@ -497,6 +534,13 @@ export class Game {
       this.wake.stir(tip.x, tip.z, 0.38, 0.75);
     }
     this.beat = pulling ? beat : -1;
+    const { ski } = this.sim;
+    const s = this.skiPose;
+    if (!ski || !s || this.phase === 'start') return;
+    this.spray.ski(s, ski.v, ski.gas, dt);
+    const [sx, sz] = [s.x - 1.8 * Math.sin(s.heading), s.z - 1.8 * Math.cos(s.heading)];
+    // Only the water around the board remembers its froth.
+    if (dt > 0 && ski.v > 1 && Math.max(Math.abs(sx - p.x), Math.abs(sz - p.z)) < WAKE_SIZE / 2 - 1) this.wake.stir(sx, sz, 0.75, Math.min(1, 0.3 + ski.v / 12));
   }
 
   private placeRig(dt: number): void {
@@ -510,15 +554,23 @@ export class Game {
     g.rotateX(-p.pitch);
     g.rotateZ(-p.roll);
 
+    const { ski } = this.sim;
+    const s = this.skiPose;
+    if (this.ski) this.ski.group.visible = !!s;
+    if (this.ski && s) this.ski.place(s);
+    this.rig.rope = ski?.held && this.ski ? this.ski.pylon : null;
+
     const riding = this.phase === 'riding';
     const paddling = (this.phase === 'waiting' || riding) && b.blade !== 'none' && b.blade !== 'brake';
     const stroke = paddling ? Math.max(1e-3, b.blade === 'back' ? -b.phase : b.phase) : 0;
     const carve = p.lean / 0.96;
-    const crouch = riding || (this.phase === 'ended' && ride) ? Math.min(1, 0.55 + 0.35 * Math.abs(carve) + 0.25 * Math.max(0, b.load - 1)) : 0.5 * b.planing;
+    const crouch = riding || (this.phase === 'ended' && ride) ? Math.min(1, 0.55 + 0.35 * Math.abs(carve) + 0.25 * Math.max(0, b.load - 1)) : ski?.held ? 0.4 + 0.25 * b.planing : 0.5 * b.planing;
     // Eyes on the wave: down the line at the breaking section while riding, at the next set wave while waiting.
     let lookYaw = 0;
     let lookPitch = 0;
-    if (riding && ride) {
+    if (ski?.held && s) {
+      lookYaw = wrap(Math.atan2(s.x - p.x, s.z - p.z) - p.heading);
+    } else if (riding && ride) {
       lookYaw = wrap(Math.atan2(ride.dir * 6, -3) - p.heading);
       lookPitch = -0.15;
     } else if (this.phase === 'waiting') {
@@ -535,8 +587,11 @@ export class Game {
       lookYaw = this.startView === 'surfer' ? 0.48 + 0.18 * Math.sin(0.37 * idle) : 0.3 * Math.sin(0.23 * idle);
       lookPitch = 0.04 * Math.sin(0.53 * idle);
     }
+    // On the rope the chest faces the way the wave will be ridden.
+    if (ski?.held && ski.state === 'whip') this.stance = -ski.side as 1 | -1;
     this.rig.dt = dt;
-    this.rig.pose(b.fore, stroke, crouch, crouch > 0 && !paddling && ride ? (-ride.dir as 1 | -1) : b.side, lookYaw, lookPitch, carve, idle);
+    this.rig.pose(b.fore, stroke, crouch, ski?.held ? this.stance : crouch > 0 && !paddling && ride ? (-ride.dir as 1 | -1) : b.side, lookYaw, lookPitch, carve, idle);
+    if (this.ski && s) this.ski.string(this.rig.rope && this.rig.towHand, (x, z) => seaHeightAt(this.sim.waves.waves, x, z, this.t));
   }
 
   setHint(on: boolean): void {
@@ -576,8 +631,10 @@ export class Game {
   /** Readings for the instruments on screen. */
   gauges(): Gauges {
     const { board: b, ride, waves } = this.sim;
-    const out: Gauges = { speed: null, ramp: null, risk: null, tip: '', canReturn: this.canReturn() };
+    const out: Gauges = { speed: null, ramp: null, risk: null, tip: '', canReturn: this.canReturn(), rope: null };
     if (this.phase !== 'waiting' && this.phase !== 'riding') return out;
+    const { ski } = this.sim;
+    if (ski && !ride) out.rope = !ski.held ? 'free' : ski.ready ? 'ready' : 'held';
     const o = b.water;
     let cause: Cause = 'balance';
     for (const k of Object.keys(b.risk) as Cause[]) if (b.risk[k] > b.risk[cause]) cause = k;
@@ -599,7 +656,8 @@ export class Game {
       for (let S = 0.66; S > 0.03; S -= 0.03) if (2 * c.kf * c.amp * S * Math.sqrt(1 - S) > RAMP_SLOPE) low = S;
       out.ramp = { r: o.r, low };
     }
-    if (this.hint) out.tip = this.tip();
+    if (ski?.held && ski.ready) out.tip = tr(byTouch() ? 'NOW: let go!' : 'NOW: let go! (tap, T or Space)');
+    else if (this.hint) out.tip = this.tip();
     return out;
   }
 
@@ -612,12 +670,15 @@ export class Game {
       if (b.water.r < 0.15 && b.water.front) return press(this.keyTo(2.2 * ride.dir), 'running out of ramp, turn back up');
       return '';
     }
+    const { ski } = this.sim;
+    if (ski?.held) return tr(TOW_TIPS[ski.state] ?? '');
     const o = b.water;
     if (o.wave?.isSet && o.front && o.r > 0.08 && b.z < 20) {
       if (Math.abs(wrap(b.pushDir - b.heading)) > 0.6) return press(this.keyTo(b.pushDir), 'point the board where the wave pushes');
       if (b.vz < o.c) return tr('It is pushing you: keep paddling');
       return '';
     }
+    if (ski?.inReach(b) && !(o.wave?.isSet && o.H > 0.45)) return tr(byTouch() ? 'Tap: grab the rope of the jet ski' : 'Click or T: grab the rope of the jet ski');
     if (this.canReturn()) return tr(byTouch() ? 'Back out: to the lineup' : 'R: back to the lineup');
     const w = waves.nextSetWave(b.x, b.z);
     if (!w) return '';
@@ -637,7 +698,7 @@ export class Game {
   private updateCamera(dt: number): void {
     const tp = new THREE.Vector3();
     const tl = new THREE.Vector3();
-    const { ride } = this.sim;
+    const { ride, ski, board: b } = this.sim;
     const p = this.pose;
     const waves = this.sim.waves.waves;
     if (this.phase === 'riding' && ride) {
@@ -658,6 +719,15 @@ export class Game {
     } else if (this.phase === 'ended' && ride) {
       tp.set(p.x - ride.dir * 13, 6, p.z + 12);
       tl.set(p.x, 0.5, p.z);
+    } else if (this.phase === 'waiting' && ski?.held && (ski.state === 'whip' || ski.state === 'bail' || (ski.state === 'wait' && Math.cos(ski.heading) > 0))) {
+      // Abeam of the ski, looking back along the rope at the rider and the wave coming up behind.
+      const wide = Math.min(1, this.camera.aspect / 1.3);
+      tp.set(p.x + ski.side * 9.5 * wide, 5, p.z + 17 + 6 * (1 - wide));
+      tl.set(p.x + 0.4 * (ski.x - p.x), p.y + 1.4, p.z + 0.4 * (ski.z - p.z));
+      this.camPos.x += b.vx * dt;
+      this.camPos.z += b.vz * dt;
+      this.camLook.x += b.vx * dt;
+      this.camLook.z += b.vz * dt;
     } else if (this.phase === 'start' && this.startView === 'surfer') {
       // Three-quarter view from the front, knees up, the face near the top third so the pickers fit around it.
       const portrait = Math.max(1, 0.95 / this.camera.aspect);
@@ -702,6 +772,23 @@ export class Game {
 const byTouch = () => document.body.classList.contains('touch-device');
 /** What to do and the key for it. */
 const press = (key: 1 | -1, what: string) => tr(byTouch() ? 'Stick {k}: {what}' : 'Press {k}: {what}', { k: key > 0 ? '→' : '←', what: tr(what) });
+
+const TOW_TIPS: Partial<Record<SkiState, string>> = {
+  out: 'Hold on: out to where the big ones stand up',
+  wait: 'The pilot waits for a good one. Hold on',
+  whip: 'Hold on until the wave carries you',
+  bail: 'Too late for this one: let go, or hang on',
+};
+
+const TOW_WORDS: Record<Extract<SimEvent, { kind: 'tow' }>['what'], string> = {
+  coming: 'The jet ski is on its way.',
+  grab: 'You have the rope: hold on!',
+  go: 'Good moment! Now ride it.',
+  early: 'Too early: the wave was not carrying you yet.',
+  late: 'Late! Steer away from the lip.',
+  off: 'You let go of the rope.',
+  torn: 'The rope was torn out of your hands.',
+};
 
 const END_WORDS: Record<EndReason, string> = {
   pearl: 'The nose dug in. Weight back on a steep drop.',

@@ -11,7 +11,7 @@ import { DETAIL, type Detail } from './quality';
 const UP = new THREE.Vector3(0, 1, 0);
 
 /** Two-bone IK: joint position for a limb from a to c with segment lengths l1, l2 bending toward hint. */
-function joint(a: THREE.Vector3, c: THREE.Vector3, l1: number, l2: number, hint: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
+export function joint(a: THREE.Vector3, c: THREE.Vector3, l1: number, l2: number, hint: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
   const dir = _v2.subVectors(c, a);
   let d = dir.length();
   const max = l1 + l2 - 0.01;
@@ -41,7 +41,7 @@ function wrapAngle(a: number): number {
 }
 
 /** Rotation that carries the rest pair (direction, side axis) onto the posed pair. */
-function orient(d0: THREE.Vector3, s0: THREE.Vector3, d1: THREE.Vector3, s1: THREE.Vector3, out: THREE.Quaternion): THREE.Quaternion {
+export function orient(d0: THREE.Vector3, s0: THREE.Vector3, d1: THREE.Vector3, s1: THREE.Vector3, out: THREE.Quaternion): THREE.Quaternion {
   frame(d0, s0, _m1);
   frame(d1, s1, _m2);
   return out.setFromRotationMatrix(_m2.multiply(_m1.transpose()));
@@ -225,6 +225,11 @@ export class SurferRig {
     bone.quaternion.copy(q);
   }
 
+  /** Where the tow rope leads (world), while its handle is held. */
+  rope: THREE.Vector3 | null = null;
+  /** The hand on that handle and the way its bar lies, in the world. */
+  readonly towHand = { at: new THREE.Vector3(), bar: new THREE.Vector3(1, 0, 0) };
+
   /** Seconds since the last pose, so the body moves alike at every frame rate. */
   dt = 1 / 60;
 
@@ -300,6 +305,14 @@ export class SurferRig {
         this.grip.set(-side * 0.08 + 0.03 * sway, 1.27 + 0.02 * bob, 0.34 + 0.03 * sway);
         this.bladeTip.set(side * 0.62 + 0.05 * bob, -0.15 + 0.03 * sway, 0.62 + 0.08 * sway);
       }
+    }
+    const tow = rag > 0 ? null : this.rope;
+    if (tow) {
+      // Against the rope: weight back, and the paddle out of the way behind in the other hand.
+      lean = 0.1;
+      hipZ -= 0.1;
+      this.grip.set(side * 0.02, hipY + 0.02, 0.4);
+      this.bladeTip.set(side * 1.45, hipY - 0.12, 0.25);
     }
     // Weight shift: a step forward leans the chest over the nose, a step back sits into the tail.
     lean += 0.12 * stance;
@@ -396,6 +409,13 @@ export class SurferRig {
       const clav = this.offset(J.chest, J.clav, s, _p.clav).applyQuaternion(qChest).add(chest);
       this.setBone('clav', s, clav, qClav);
       this.offset(J.clav, J.shoulder, s, shoulder).applyQuaternion(qClav).add(clav);
+      // The arm on the rope reaches out along it, not quite straight.
+      const pull = !low && tow ? this.body.worldToLocal(_p.pull.copy(tow)).sub(shoulder).normalize() : null;
+      if (pull) {
+        target.copy(shoulder).addScaledVector(pull, 0.56);
+        target.y -= 0.1;
+        _p.towBar.set(pull.z, 0, -pull.x).normalize();
+      }
       // The elbow of the arm on the handle points out to the side, the other one down.
       const hint = low ? _p.hint.set(s * 0.8, -0.75, riding ? -0.35 : -0.3) : _p.hint.set(s, strokePhase !== 0 ? -0.4 : -0.45, -0.35);
       const upperLen = J.shoulder.distanceTo(J.elbow);
@@ -403,7 +423,7 @@ export class SurferRig {
       const axis0 = _p.axis0.copy(low ? J.gripAxis : J.topAxis);
       axis0.x *= s;
       const along0 = this.offset(J.wrist, held, s, _p.along0);
-      const axis1 = _p.axis.copy(low ? dir : bar);
+      const axis1 = _p.axis.copy(low ? dir : pull ? _p.towBar : bar);
       if (!low && axis1.x * s < 0) axis1.negate();
       const qHand = _q.hand;
       const wrist = _p.hand.copy(target);
@@ -412,7 +432,7 @@ export class SurferRig {
       for (let it = 0; it < 3; it++) {
         // The fist closes on the shaft; around it, it turns to stay in line with the forearm.
         if (rag > 0) qHand.setFromUnitVectors(_p.tmp.copy(along0).normalize(), _p.tmp2.copy(fore).normalize());
-        else if (low) orient(axis0, along0, axis1, fore, qHand);
+        else if (low || pull) orient(axis0, along0, axis1, fore, qHand);
         else {
           // The palm pushes down on the handle; the wrist bends as far as wrists do, past that the hand tips over.
           const ahead = _p.r2.crossVectors(axis1, dir);
@@ -456,6 +476,10 @@ export class SurferRig {
       const tw = 2 * Math.atan2(roll.x * f.x + roll.y * f.y + roll.z * f.z, roll.w);
       this.setBone('foreTwist', s, elbow, _q.b.setFromAxisAngle(f, 0.6 * wrapAngle(tw)).multiply(qFore));
       this.setBone('hand', s, wrist, qHand);
+      if (pull) {
+        this.body.localToWorld(this.towHand.at.copy(wrist).add(_p.tmp.copy(along0).applyQuaternion(qHand)));
+        this.towHand.bar.copy(axis1).transformDirection(this.body.matrixWorld);
+      }
     }
     if (rag > 0) {
       // The paddle gets away and tumbles off to the side.
@@ -495,5 +519,5 @@ const _e = new THREE.Euler();
 const vecs = <K extends string>(...names: K[]) => Object.fromEntries(names.map((n) => [n, new THREE.Vector3()])) as Record<K, THREE.Vector3>;
 const quats = <K extends string>(...names: K[]) => Object.fromEntries(names.map((n) => [n, new THREE.Quaternion()])) as Record<K, THREE.Quaternion>;
 
-const _p = vecs('hips', 'spine', 'chest', 'neck', 'hip', 'ankle', 'knee', 'clav', 'hint', 'shoulder', 'elbow', 'hand', 'lowHand', 'dir', 'bar', 'axis', 'axis0', 'along0', 'a', 'b', 'r', 'r2', 'r3', 'tmp', 'tmp2', 'tmp3');
+const _p = vecs('hips', 'spine', 'chest', 'neck', 'hip', 'ankle', 'knee', 'clav', 'hint', 'shoulder', 'elbow', 'hand', 'lowHand', 'dir', 'bar', 'axis', 'axis0', 'along0', 'a', 'b', 'r', 'r2', 'r3', 'tmp', 'tmp2', 'tmp3', 'pull', 'towBar');
 const _q = quats('pelvis', 'spine', 'chest', 'neck', 'head', 'clav', 'arm', 'leg', 'hand', 'a', 'b', 'inv');

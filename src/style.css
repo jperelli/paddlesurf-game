@@ -34,6 +34,7 @@ body.touch-device .gauges { bottom: max(22px, env(safe-area-inset-bottom)); }
   background: var(--panel); padding: 5px 14px; border-radius: 16px;
 }
 .tip:empty { display: none; }
+.msg.long.show ~ .tip { margin-top: 62px; }
 .speed { width: 240px; transition: opacity 0.3s; }
 .speed.off { opacity: 0; }
 .speed .scale { position: relative; height: 14px; border-radius: 7px; background: rgba(12,20,28,0.62); border: 1px solid rgba(255,255,255,0.35); }
@@ -158,6 +159,16 @@ body { -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user
 body.touch-device .keyboard-only { display: none; }
 @media (max-width: 860px) { .bottom { font-size: 11px; } }
 body:not(.can-return) .tbtn.return { display: none; }
+.tbtn.rope {
+  right: max(20px, env(safe-area-inset-right)); bottom: calc(max(28px, env(safe-area-inset-bottom)) + 108px);
+  width: 84px; height: 84px; border-radius: 50%; font-size: 14px; letter-spacing: 0.06em;
+}
+body:not(.has-rope) :is(.tbtn.rope, .rope-key), body:not(.on-rope) .tbtn.rope span:last-child, body.on-rope :is(.tbtn.power, .tbtn.rope span:first-child) { display: none; }
+/* With the hands full there is one thing to press. */
+body.on-rope .tbtn.rope { right: max(14px, env(safe-area-inset-right)); bottom: max(28px, env(safe-area-inset-bottom)); width: 112px; height: 112px; }
+body.rope-ready .tbtn.rope { background: rgba(242, 200, 75, 0.95); color: #111; border-color: #f2c84b; }
+body.on-rope .tip { top: 27% !important; }
+body.rope-ready .tip { color: #ffd84a; font-size: 26px; font-weight: 800; }
 
 @media (max-width: 720px), (max-height: 500px) {
   .top-left { left: 8px; top: max(8px, env(safe-area-inset-top)); min-width: 0; max-width: 58vw; padding: 8px 10px; font-size: 12px; }
@@ -256,7 +267,7 @@ button.primary {
 .ss-help { margin: 0; flex: 1 1 260px; opacity: 0.85; font-size: 12px; text-shadow: 0 1px 4px rgba(0,0,0,0.8); }
 .ss-help .keyboard-only { display: block; margin-top: 2px; }
 .ss-middle .seed-row .label { margin: 0; }
-body.starting .top-left, body.starting .controls, body.starting .gauges, body.starting .tip, body.starting .ramp, body.starting .tmenu, body.starting .tbtn.power, body.starting .stick { display: none !important; }
+body.starting .top-left, body.starting .controls, body.starting .gauges, body.starting .tip, body.starting .ramp, body.starting .tmenu, body.starting .tbtn.power, body.starting .tbtn.rope, body.starting .stick { display: none !important; }
 
 @media (max-width: 720px), (max-height: 500px) {
   .ss-step { grid-template-columns: 1fr; grid-template-rows: auto 1fr auto auto; overflow-y: auto; }

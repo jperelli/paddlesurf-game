@@ -226,6 +226,7 @@ export class Spray {
   private wind = { x: 0, z: 0 };
   private acc = 0;
   private boardAcc = 0;
+  private skiAcc = 0;
   private readonly rate: number;
   /** Share of the spray that is born at all; the frame rate keeper turns it down. */
   density = 1;
@@ -285,6 +286,31 @@ export class Spray {
       const vz = fz * drag - fx * out + rnd(0.5);
       if (Math.random() < 0.22) this.puffs.emit(x, p.y + 0.05, z, vx, 0.7 * up, vz, 0.35 + 0.3 * Math.random(), (0.15 + 0.2 * Math.random()) * Math.min(1, go + 0.2));
       else this.drops.emit(x, p.y + 0.06, z, vx, up, vz, 0.35 + 0.45 * Math.random(), 0.5 + 0.8 * Math.random());
+    }
+  }
+
+  /** A jet ski at p doing v m/s: the plume behind it, and sheets off both sides of the hull. */
+  ski(p: { x: number; y: number; z: number; heading: number }, v: number, gas: number, dt: number): void {
+    const go = Math.min(1.4, Math.max(0, (v - 1.5) / 9)) + 0.25 * gas;
+    if (go < 0.05) return;
+    const fx = Math.sin(p.heading);
+    const fz = Math.cos(p.heading);
+    const rnd = (k: number) => (Math.random() - 0.5) * k;
+    this.skiAcc = Math.min(60, this.skiAcc + 620 * this.rate * this.density * go * dt);
+    for (; this.skiAcc >= 1; this.skiAcc--) {
+      if (Math.random() < 0.5) {
+        const back = -1.9;
+        const vx = fx * 0.25 * v + rnd(1.4);
+        const vz = fz * 0.25 * v + rnd(1.4);
+        const up = 0.8 + go * (0.6 + 2.6 * Math.random());
+        if (Math.random() < 0.3) this.puffs.emit(p.x + fx * back, p.y + 0.05, p.z + fz * back, vx, 0.6 * up, vz, 0.35 + 0.4 * Math.random(), (0.2 + 0.35 * Math.random()) * Math.min(1, go + 0.2));
+        else this.drops.emit(p.x + fx * back + rnd(0.3), p.y + 0.05, p.z + fz * back + rnd(0.3), vx, up, vz, 0.4 + 0.5 * Math.random(), 0.5 + 0.9 * Math.random());
+      } else {
+        const side = Math.random() < 0.5 ? 1 : -1;
+        const along = 0.9 - 2.2 * Math.random();
+        const out = side * (1.2 + 2.6 * Math.random()) * go;
+        this.drops.emit(p.x + fx * along + fz * side * 0.55, p.y + 0.08, p.z + fz * along - fx * side * 0.55, fx * 0.45 * v + fz * out, go * (0.6 + 1.5 * Math.random()), fz * 0.45 * v - fx * out, 0.3 + 0.4 * Math.random(), 0.5 + 0.8 * Math.random());
+      }
     }
   }
 
