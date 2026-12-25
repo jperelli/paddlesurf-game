@@ -29,6 +29,8 @@ export interface Roster {
   spots: Spot[];
   surferIndex: number;
   spotIndex: number;
+  /** Saved since the photos fit the head: see `refit`. */
+  fitted?: boolean;
 }
 
 const KEY = 'paddlesurf.roster.v9';
@@ -36,12 +38,11 @@ const KEY = 'paddlesurf.roster.v9';
 export function defaultRoster(): Roster {
   return {
     surfers: [
-      // Face photos are cut out along the face oval and aligned to the face texture layout
-      // (eyes, mouth, chin); the skin colour under each one is sampled from the photo's cheeks.
-      { name: 'Alfredo', palette: { ...DEFAULT_SURFER, skin: '#aa706b', hair: '#2a211c', board: '#2f7fb8', boardNose: '#f4f4f4', boardTail: '#f4f4f4' }, look: { ...defaultLook(1), face: 0, facePhoto: 'faces/alfredo.png' } },
-      { name: 'Julian', palette: { ...DEFAULT_SURFER, skin: '#9f7165', hair: '#3f3028' }, look: { ...defaultLook(0), face: 1, facePhoto: 'faces/julian.png' } },
-      { name: 'Ferchu', palette: { ...DEFAULT_SURFER, skin: '#c98d7c', hair: '#2b2420', board: '#f0f0ea', boardNose: '#2aa4b5', boardTail: '#2aa4b5' }, look: { ...defaultLook(2), face: 0, facePhoto: 'faces/ferchu.png' } },
-      { name: 'el Tano', palette: { ...DEFAULT_SURFER, skin: '#dcbfa8', hair: '#1f1a18', board: '#2e8b57', boardNose: '#f2c84b', boardTail: '#f2c84b', wetsuit: '#1d2a3a' }, look: { ...defaultLook(0), face: 1, body: 2, facePhoto: 'faces/tano.png' } },
+      // Face photos are cut out along the face oval; face.ts knows where the features are on each one.
+      { name: 'Alfredo', palette: { ...DEFAULT_SURFER, skin: '#a87660', hair: '#2a211c', board: '#2f7fb8', boardNose: '#f4f4f4', boardTail: '#f4f4f4' }, look: { ...defaultLook(1), face: 0, facePhoto: 'faces/alfredo.png' } },
+      { name: 'Julian', palette: { ...DEFAULT_SURFER, skin: '#a07860', hair: '#3f3028' }, look: { ...defaultLook(0), facePhoto: 'faces/julian.png' } },
+      { name: 'Ferchu', palette: { ...DEFAULT_SURFER, skin: '#b98566', hair: '#2b2420', board: '#f0f0ea', boardNose: '#2aa4b5', boardTail: '#2aa4b5' }, look: { ...defaultLook(2), face: 0, facePhoto: 'faces/ferchu.png' } },
+      { name: 'el Tano', palette: { ...DEFAULT_SURFER, skin: '#cfa88e', hair: '#1f1a18', board: '#2e8b57', boardNose: '#f2c84b', boardTail: '#f2c84b', wetsuit: '#1d2a3a' }, look: { ...defaultLook(0), face: 1, body: 2, facePhoto: 'faces/tano.png' } },
     ],
     spots: [
       {
@@ -142,6 +143,7 @@ export function defaultRoster(): Roster {
     ],
     surferIndex: 1,
     spotIndex: 0,
+    fitted: true,
   };
 }
 
@@ -156,6 +158,21 @@ export function spotLabel(s: { name: string }): string {
   return t(s.name);
 }
 
+/** The skin and hair the photos came with before they fitted the head, unless they were changed by hand. */
+function refit(r: Roster): void {
+  if (r.fitted) return;
+  const old: Record<string, string> = { 'faces/alfredo.png': '#aa706b', 'faces/julian.png': '#9f7165', 'faces/ferchu.png': '#c98d7c', 'faces/tano.png': '#dcbfa8' };
+  const now = defaultRoster().surfers;
+  for (const s of r.surfers) {
+    const photo = s.look.facePhoto;
+    const d = now.find((n) => n.look.facePhoto === photo);
+    if (!photo || !d || s.palette.skin !== old[photo]) continue;
+    s.palette.skin = d.palette.skin;
+    if (photo === 'faces/julian.png' && s.look.face === 1) s.look.face = d.look.face;
+  }
+  r.fitted = true;
+}
+
 export function loadRoster(): Roster {
   try {
     const raw = localStorage.getItem(KEY);
@@ -165,6 +182,7 @@ export function loadRoster(): Roster {
     parsed.surfers.forEach((s, i) => {
       if (!s.look) s.look = defaultLook(i);
     });
+    refit(parsed);
     return parsed;
   } catch {
     return defaultRoster();

@@ -1,5 +1,6 @@
 import type { Game } from './game';
 import type { Hud } from './hud';
+import { Paddle } from './paddle';
 import { BOARDS, PADDLES, type BoardSpec, type PaddleSpec } from './looks';
 import type { SurferPalette } from './palette';
 import { describeSpot, spotLabel, type Roster } from './roster';
@@ -292,50 +293,21 @@ function drawBoard(ctx: CanvasRenderingContext2D, spec: BoardSpec, p: SurferPale
   hull.draw(ctx, p, W * 0.4, H / 2, scale);
 }
 
-/** Paddle thumbnail: grip on top, shaft, blade at the bottom, in the surfer's paddle colours. */
 function drawPaddle(ctx: CanvasRenderingContext2D, spec: PaddleSpec, p: SurferPalette): void {
-  const W = ctx.canvas.width;
-  const H = ctx.canvas.height;
-  ctx.clearRect(0, 0, W, H);
-  const cx = W / 2;
-  const top = H * 0.06;
-  const bottom = H * 0.94;
-  const bladeLen = (spec.bladeLen / 0.5) * H * 0.3;
-  const bladeW = spec.bladeW * W * 0.3;
-  const shaftW = (spec.shaftR / 0.017) * W * 0.045;
-  const bladeTop = bottom - bladeLen;
-  ctx.shadowColor = 'rgba(0,0,0,0.4)';
-  ctx.shadowBlur = 6;
-  ctx.shadowOffsetX = 3;
-  ctx.shadowOffsetY = 4;
-  // Shaft.
-  ctx.fillStyle = p.paddle;
-  ctx.fillRect(cx - shaftW / 2, top + H * 0.05, shaftW, bladeTop - top - H * 0.05 + 4);
-  // Grip.
-  ctx.beginPath();
-  if (spec.grip === 't') {
-    ctx.roundRect(cx - W * 0.11, top, W * 0.22, H * 0.055, 6);
-  } else {
-    ctx.ellipse(cx, top + H * 0.035, W * 0.08, H * 0.04, 0, 0, Math.PI * 2);
+  const { width, height } = ctx.canvas;
+  const key = p.paddle + p.blade + width;
+  let tile = tiles.get(spec);
+  if (tile?.key !== key) {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    new Paddle(spec).draw(canvas.getContext('2d')!, p, width / 2, 0.04 * height, 0.92 * height);
+    tile = { key, canvas };
+    tiles.set(spec, tile);
   }
-  ctx.fill();
-  if (spec.collar) {
-    ctx.fillStyle = p.blade;
-    ctx.fillRect(cx - shaftW * 0.9, top + H * 0.42, shaftW * 1.8, H * 0.06);
-  }
-  // Blade: teardrop that widens toward the tip.
-  ctx.fillStyle = p.blade;
-  ctx.beginPath();
-  ctx.moveTo(cx - shaftW / 2, bladeTop);
-  ctx.bezierCurveTo(cx - bladeW * 0.9, bladeTop + bladeLen * 0.3, cx - bladeW, bottom - bladeLen * 0.15, cx, bottom);
-  ctx.bezierCurveTo(cx + bladeW, bottom - bladeLen * 0.15, cx + bladeW * 0.9, bladeTop + bladeLen * 0.3, cx + shaftW / 2, bladeTop);
-  ctx.closePath();
-  ctx.fill();
-  ctx.shadowColor = 'transparent';
-  ctx.strokeStyle = 'rgba(0,0,0,0.25)';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(cx, bladeTop + 4);
-  ctx.lineTo(cx, bottom - bladeLen * 0.2);
-  ctx.stroke();
+  ctx.clearRect(0, 0, width, height);
+  ctx.drawImage(tile.canvas, 0, 0);
 }
+
+/** The last picture of each paddle: the tiles are drawn again with every tap. */
+const tiles = new Map<PaddleSpec, { key: string; canvas: HTMLCanvasElement }>();

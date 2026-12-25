@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { BODY_BLOB, BODY_BONES, BODY_JOINTS, BODY_MAX, BODY_MIN, BODY_TRIS, BODY_VERTS, EYES_FROM, FACE_FROM, HAIR, SKIN_FROM } from './body-data';
+import { BODY_BLOB, BODY_BONES, BODY_JOINTS, BODY_MAX, BODY_MIN, BODY_TRIS, BODY_VERTS, EYES_FROM, FACE_FROM, HAIR, HAND, SKIN_FROM } from './body-data';
+import { parting } from './face';
 
 // The paddler's body: a skinned human mesh in three builds, stored as its left half and mirrored here. Bones
 // are flat (no hierarchy): SurferRig works out where every joint goes and sets them one by one. What it wears
@@ -47,6 +48,8 @@ export interface BodyModel {
   joints: Joints;
   /** Rest pivot of every bone, both sides. */
   pivots: THREE.Vector3[];
+  /** Closes the hand of that side around the shaft and the other one over the handle. */
+  hold: (shaft: 1 | -1) => void;
 }
 
 let bytes: ArrayBuffer | null = null;
@@ -71,7 +74,7 @@ function reader(): { u16: (n: number) => Uint16Array; u8: (n: number) => Uint8Ar
 const place = (q: Uint16Array, i: number) => BODY_MIN[i % 3] + (q[i] / 65535) * (BODY_MAX[i % 3] - BODY_MIN[i % 3]);
 
 /** Smooth normals, also where the texture is cut: corners in the same place share one. */
-function smoothNormals(geo: THREE.BufferGeometry): void {
+export function smoothNormals(geo: THREE.BufferGeometry): void {
   geo.computeVertexNormals();
   const p = geo.attributes.position;
   const n = geo.attributes.normal;
@@ -99,8 +102,8 @@ function smoothNormals(geo: THREE.BufferGeometry): void {
   }
 }
 
-/** `hair`: the haircut worn (body-data.ts), if any. */
-export function buildBody(build: number, hair: number | null): BodyModel {
+/** `hair`: the haircut worn (body-data.ts), if any; `reshape` may move the corners of the rest pose first. */
+export function buildBody(build: number, hair: number | null, reshape?: (corners: Float32Array) => void, parted = false): BodyModel {
   const V = BODY_VERTS;
   const r = reader();
   r.skip(6 * V * build);
@@ -109,6 +112,9 @@ export function buildBody(build: number, hair: number | null): BodyModel {
   const uv = r.u16(2 * V);
   const tri = r.u16(3 * BODY_TRIS);
   for (const [n, t] of HAIR) r.skip(18 * n + 4 * n + 6 * t);
+  r.skip(6 * HAND[1] * build);
+  const over = r.u16(3 * HAND[1]);
+  r.skip(6 * HAND[1] * (2 - build));
   const idx = r.u8(4 * V);
   const wgt = r.u8(4 * V);
   const under = r.u8(V - FACE_FROM);
@@ -149,18 +155,43 @@ export function buildBody(build: number, hair: number | null): BodyModel {
     const [a, b, c] = [tri[3 * i], tri[3 * i + 1], tri[3 * i + 2]];
     index.set([a, b, c, mirror[a], mirror[c], mirror[b]], 6 * i);
   }
+  reshape?.(P);
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(P, 3));
   geometry.setAttribute('uv', new THREE.BufferAttribute(U, 2));
   geometry.setAttribute('skinIndex', new THREE.BufferAttribute(I, 4));
   geometry.setAttribute('skinWeight', new THREE.BufferAttribute(W, 4, true));
   geometry.setIndex(new THREE.BufferAttribute(index, 1));
+  // Each hand in its two shapes, places then normals. They change over with the side of the paddle, now and then,
+  // which costs less than bones for the fingers would in every frame.
   smoothNormals(geometry);
+  const hands = [HAND[0], mirror[HAND[0]]];
+  const onShaft = hands.map((h) => [P, geometry.attributes.normal.array as Float32Array].map((a) => a.slice(3 * h, 3 * (h + HAND[1]))));
+  const left = new THREE.BufferGeometry();
+  left.setAttribute('position', new THREE.BufferAttribute(Float32Array.from({ length: 3 * HAND[1] }, (_, i) => place(over, i)), 3));
+  const fingers = [];
+  for (let i = 0; i < tri.length; i += 3) {
+    if (tri[i] >= HAND[0] && tri[i] < HAND[0] + HAND[1]) fingers.push(tri[i] - HAND[0], tri[i + 1] - HAND[0], tri[i + 2] - HAND[0]);
+  }
+  left.setIndex(fingers);
+  smoothNormals(left);
+  const shape = [left.attributes.position.array, left.attributes.normal.array] as Float32Array[];
+  const onHandle = [shape, shape.map((a) => a.map((v, i) => (i % 3 === 0 ? -v : v)))];
+  const attrs = [geometry.attributes.position, geometry.attributes.normal] as THREE.BufferAttribute[];
+  const hold = (shaft: 1 | -1) => {
+    for (const s of [0, 1]) {
+      const shape = (shaft === 1) === (s === 0) ? onShaft[s] : onHandle[s];
+      attrs.forEach((a, k) => {
+        a.array.set(shape[k], 3 * hands[s]);
+        a.needsUpdate = true;
+      });
+    }
+  };
   // The scalp gives way where there is hair over it, and lies in its shade.
   const N = geometry.attributes.normal.array;
   const C = new Uint8Array(3 * n).fill(255);
   for (let i = FACE_FROM; hair !== null && i < V; i++) {
-    if (!(under[i - FACE_FROM] & (1 << hair))) continue;
+    if (!(under[i - FACE_FROM] & (1 << hair)) || (parted && P[3 * i + 2] > 0.09 && P[3 * i + 1] < parting(P[3 * i]) + 0.004)) continue;
     for (const v of new Set([i, mirror[i]])) {
       for (let k = 0; k < 3; k++) P[3 * v + k] -= 0.012 * N[3 * v + k];
       C.fill(90, 3 * v, 3 * v + 3);
@@ -186,11 +217,11 @@ export function buildBody(build: number, hair: number | null): BodyModel {
       pivots[boneIndex(b, side)] = v;
     }
   }
-  return { geometry, joints, pivots };
+  return { geometry, joints, pivots, hold };
 }
 
-/** One of the haircuts, to hang on the head bone. */
-export function buildHair(body: BodyModel, build: number, style: number): THREE.BufferGeometry {
+/** One of the haircuts, to hang on the head bone; `parted`: the fringe falls to both sides of the forehead. */
+export function buildHair(body: BodyModel, build: number, style: number, parted = false): THREE.BufferGeometry {
   const r = reader();
   r.skip(18 * BODY_VERTS + 4 * BODY_VERTS + 6 * BODY_TRIS);
   for (const [n, t] of HAIR.slice(0, style)) r.skip(18 * n + 4 * n + 6 * t);
@@ -200,6 +231,17 @@ export function buildHair(body: BodyModel, build: number, style: number): THREE.
   r.skip(6 * n * (2 - build));
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(Float32Array.from({ length: 3 * n }, (_, i) => place(pos, i)), 3));
+  if (parted) {
+    const a = geo.attributes.position;
+    for (let i = 0; i < n; i++) {
+      const [x, y, z] = [a.getX(i), a.getY(i), a.getZ(i)];
+      const line = parting(x);
+      const front = THREE.MathUtils.smoothstep(z, 0.085, 0.12);
+      if (y > line || front === 0) continue;
+      // Up along the forehead, close to it.
+      a.setXYZ(i, x, y + front * (line - y) * 0.95, z - front * (0.012 + 0.25 * (line - y)));
+    }
+  }
   geo.setAttribute('uv', new THREE.BufferAttribute(r.u16(2 * n).slice(), 2, true));
   geo.setIndex(new THREE.BufferAttribute(r.u16(3 * t).slice(), 1));
   smoothNormals(geo);

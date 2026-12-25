@@ -11,7 +11,7 @@ npm install
 npm run dev
 ```
 
-Open the printed URL. The UI is in English or Spanish, following the browser language (`?lang=es` or `?lang=en` forces one; strings live in `src/i18n.ts`). The start screen shows your surfer idling on the board: pick a face (Alfredo, Julian, Ferchu or el Tano, each a real photo cut out along the face oval and aligned to the eyes, mouth and chin of the face texture, then mapped onto the head), a board and a paddle, type the name for the high scores, then pick the spot from the photo tiles and paddle out. Settings > "Back to the start screen" brings it back.
+Open the printed URL. The UI is in English or Spanish, following the browser language (`?lang=es` or `?lang=en` forces one; strings live in `src/i18n.ts`). The start screen shows your surfer idling on the board: pick a face (Alfredo, Julian, Ferchu or el Tano, each a real photo laid over a head shaped a little like it), a board and a paddle, type the name for the high scores, then pick the spot from the photo tiles and paddle out. Settings > "Back to the start screen" brings it back.
 
 ## The game loop
 
@@ -80,9 +80,11 @@ The start screen (`src/start.ts`) picks the surfer (the face photos in `public/f
 - `src/spray.ts`: spray off the lip, the whitewater, the board and the paddle, wind-blown spindrift
 - `src/quality.ts`, `src/adaptive.ts`: levels of detail, and keeping the frame rate up
 - `src/hull.ts`: the boards, built from outlines, rocker and fins of real ones (`docs/boards.md`), and their paint
-- `src/surfer.ts`: paddler rig (paddling and riding poses, paddle)
+- `src/surfer.ts`: paddler rig: paddling and riding poses, arms and hands on the paddle
+- `src/paddle.ts`: the paddles, their shape and their carbon, wood and aluminium
 - `src/body.ts`, `src/body-data.ts`: the skinned body, its wetsuit, skin and hair materials
 - `src/body-paint.ts`: colours the baked textures for one surfer: suit, skin, eyes, brows, beard, photo face
+- `src/face.ts`: fits a photo of a face to the head: where its features are, the shape of the head, the light in the photo
 - `src/sky.ts`, `src/film.ts`: sky, sun and clouds; film grain, vignette and the veil of light around the sun
 - `src/game.ts`: the four phases, controls, camera, readings for the instruments
 - `src/hud.ts`, `src/settings.ts`: UI; `src/scores.ts`: leaderboard client; `server/index.mjs`: static files + `/api/scores` on SQLite

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { EYE_DISC, FACE_TRI, SKIN_TONE } from './body-data';
-import { FACES, relight, type Look } from './looks';
+import { faceAt, faceImage, fitOf } from './face';
+import { FACES, type Look } from './looks';
 import type { SurferPalette } from './palette';
 
 // Paints a surfer's suit and skin in their own colours, once, into two textures: the pictures in public/body
@@ -58,6 +59,8 @@ const toSrgb = (v: number) => (v <= 0.0031308 ? 12.92 * v : 1.055 * Math.min(1, 
 /** Linear light to a byte of the picture. */
 const BYTE = Uint8ClampedArray.from({ length: 8193 }, (_, i) => 255 * toSrgb(i / 8192));
 const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+
+const smooth = THREE.MathUtils.smoothstep;
 
 export class BodyPaint {
   readonly suit: THREE.CanvasTexture;
@@ -137,13 +140,13 @@ export class BodyPaint {
     );
     // Without the photo or the brows there is still a face.
     const face = photo ? picture(photo).catch(() => null) : null;
-    Promise.all([baked('skin'), face, face ? face.then((f) => (f ? null : baked('hairs'))).catch(() => null) : baked('hairs').catch(() => null)]).then(
+    Promise.all([baked('skin'), face, baked('hairs').catch(() => null)]).then(
       ([img, photo, hairs]) =>
         this.keep(
           'skin',
           this.skinCtx,
           this.skin,
-          (p) => [p.skin, photo ? photo.src : `${p.hair} ${!!hairs}`, this.look.face, this.look.body].join(),
+          (p) => [p.skin, photo ? photo.src : p.hair, !!hairs, this.look.face, this.look.body].join(),
           (p) => this.paintSkin(img, hairs, photo, p),
         ),
       () => {},
@@ -193,7 +196,7 @@ export class BodyPaint {
       d[i + 3] = 255;
     }
     const f = FACES[this.look.face] ?? FACES[0];
-    if (photo) this.paintPhoto(d, w, h, p.skin, photo);
+    if (photo) this.paintPhoto(d, w, h, photo, hairs);
     else {
       const mask = hairs ? pixels(hairs, w, h) : [];
       const hair = rgb(p.hair);
@@ -234,14 +237,32 @@ export class BodyPaint {
     }
   }
 
-  /** A photo of a face, thrown onto the front of the head: eyes, mouth and chin where the head has them. */
-  private paintPhoto(d: Uint8ClampedArray, w: number, h: number, skin: string, photo: HTMLImageElement): void {
-    const ctx = canvas(256, 256);
-    relight(ctx, skin, photo);
-    const src = ctx.getImageData(0, 0, 256, 256).data;
+  /** A photo of a face, on the front of the head; its beard goes on around the jaw. */
+  private paintPhoto(d: Uint8ClampedArray, w: number, h: number, photo: HTMLImageElement, hairs: HTMLImageElement | null): void {
+    const fit = fitOf(this.look.facePhoto!);
     const pos = this.geometry.attributes.position;
+    const nor = this.geometry.attributes.normal;
     const uv = this.geometry.attributes.uv;
+    // The skin the photo has to go with: that of the cheeks, as painted so far.
+    const skin = [0, 0, 0];
+    let cheeks = 0;
+    for (let i = 0; i < pos.count; i++) {
+      if (Math.abs(Math.abs(pos.getX(i)) - 0.052) > 0.012 || Math.abs(pos.getY(i) - 1.635) > 0.025 || pos.getZ(i) < 0.07) continue;
+      const j = 4 * (Math.floor((1 - uv.getY(i)) * h) * w + Math.floor(uv.getX(i) * w));
+      for (let c = 0; c < 3; c++) skin[c] += d[j + c];
+      cheeks++;
+    }
+    const face = faceImage(photo, fit, skin.map((v) => v / cheeks));
+    if (hairs && face.dense > 0) {
+      const mask = pixels(hairs, w, h);
+      for (let i = 0; i < mask.length; i += 4) {
+        const a = Math.min(1, 0.35 + 0.9 * (mask[i + 2] / 255)) * smooth(mask[i + 2], 20, 170) * face.dense;
+        const strand = 0.7 + 0.8 * (mask[i + 2] / 255);
+        if (a > 0) for (let c = 0; c < 3; c++) d[i + c] += a * (strand * face.beard[c] - d[i + c]);
+      }
+    }
     const idx = this.geometry.index!;
+    const px = [0, 0, 0, 0];
     for (let t = 6 * FACE_TRI; t < idx.count; t += 3) {
       const k = [idx.getX(t), idx.getX(t + 1), idx.getX(t + 2)];
       if (k.every((i) => pos.getZ(i) < 0.03)) continue;
@@ -256,21 +277,19 @@ export class BodyPaint {
           const c = 1 - a - b;
           if (a < -0.02 || b < -0.02 || c < -0.02) continue;
           const at = (get: (i: number) => number) => a * get(k[0]) + b * get(k[1]) + c * get(k[2]);
-          const z = at((i) => pos.getZ(i));
-          const fu = 0.5 + at((i) => pos.getX(i)) / 0.15;
-          const fv = faceRow(at((i) => pos.getY(i)));
-          const off = Math.hypot((fu - 0.5) / 0.46, (fv - 0.52) / 0.5);
-          const on = (1 - THREE.MathUtils.smoothstep(off, 0.68, 1)) * THREE.MathUtils.smoothstep(z, 0.035, 0.065);
-          if (on <= 0) continue;
-          const sx = Math.min(254, Math.max(0, 256 * fu - 0.5));
-          const sy = Math.min(254, Math.max(0, 256 * fv - 0.5));
-          const j = 4 * (Math.floor(sy) * 256 + Math.floor(sx));
-          const [p, q] = [sx % 1, sy % 1];
-          const i = 4 * (y * w + x);
-          for (let n = 0; n < 3; n++) {
-            const v = (src[j + n] * (1 - p) + src[j + 4 + n] * p) * (1 - q) + (src[j + 1024 + n] * (1 - p) + src[j + 1028 + n] * p) * q;
-            d[i + n] += on * (v - d[i + n]);
+          const X3 = at((i) => pos.getX(i));
+          const Y3 = at((i) => pos.getY(i));
+          faceAt(face, X3, Y3, px);
+          // Inside the lips it is dark.
+          if (Math.abs(X3) < 0.034 && Math.abs(Y3 - 1.598) < 0.01) {
+            const shade = 1 - 0.35 * smooth(at((i) => nor.getY(i)), 0.4, 0.7);
+            for (let n = 0; n < 3; n++) px[n] *= shade;
           }
+          // Where the head turns away the photo would smear; not so in the middle, where nose, lids and lips are small.
+          const turned = Math.max(1 - smooth(Math.abs(X3), 0.045, 0.055), smooth(at((i) => nor.getZ(i)), 0.05, 0.35));
+          const on = px[3] * turned * smooth(at((i) => pos.getZ(i)), 0.03, 0.06);
+          const i = 4 * (y * w + x);
+          for (let n = 0; n < 3; n++) d[i + n] += on * (px[n] - d[i + n]);
         }
       }
     }
@@ -281,12 +300,4 @@ export class BodyPaint {
     clearTimeout(this.timer);
     for (const t of [this.suit, this.skin, this.detail, this.strands]) t.dispose();
   }
-}
-
-/** Rows of a face photo (eyes, nose, mouth, chin) against the same features of the head, by height (m). */
-function faceRow(y: number): number {
-  if (y > 1.67) return 0.4 - (y - 1.67) / 0.2;
-  if (y > 1.622) return 0.4 + (1.67 - y) / 0.24;
-  if (y > 1.597) return 0.6 + (1.622 - y) / 0.185;
-  return 0.735 + (1.597 - y) / 0.165;
 }

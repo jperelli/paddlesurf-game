@@ -14,6 +14,7 @@ import numpy as np
 import pyfqmr, trimesh
 from PIL import Image
 from scipy import ndimage
+from scipy.optimize import minimize
 from scipy.spatial import cKDTree
 
 SRC = sys.argv[1]
@@ -86,39 +87,167 @@ def rot(axis, a):
     return np.eye(3) + np.sin(a) * K + (1 - np.cos(a)) * K @ K
 
 
-def curl(V):
-    """Closes the left hand around a paddle shaft: each finger segment turns about the knuckle axis. Also returns the joints."""
+# ---------------------------------------------------------------- the hands
+# The left hand closes on the paddle in two ways: around the shaft, and over the handle with the thumb under it.
+# Every finger bends until each of its three parts touches. What it holds, as in src/paddle.ts (metres):
+SHAFT_R = 0.0148
+HANDLE = np.array([[-0.0150, 0.0005, 0.0005], [-0.0145, 0.028, 0.0045], [-0.0115, 0.042, 0.0095], [-0.006, 0.0495, 0.0132], [0, 0.052, 0.0145], [0.005, 0.0505, 0.0145], [0.010, 0.045, 0.014], [0.016, 0.036, 0.0135], [0.023, 0.027, 0.0135], [0.032, 0.0195, 0.014], [0.044, 0.0155, 0.0148], [0.2, 0.0148, 0.0148]])
+
+
+def handle_distance():
+    """Distance to the handle in its own frame: x along the bar, y down the shaft, z ahead."""
+    a = np.linspace(0, 2 * np.pi, 161)[:-1]
+    q = lambda c: np.sign(c) * np.abs(c) ** 0.8
+    fine = np.concatenate([np.linspace(u, v, 13)[:-1] for u, v in zip(HANDLE[:-1], HANDLE[1:])] + [HANDLE[-1:]])
+    pts = np.array([[hx * q(np.cos(b)), y, hz * q(np.sin(b))] for y, hx, hz in fine for b in a])
+    r = len(fine)
+    lo, h, size = np.array([-0.08, -0.05, -0.06]), 0.003, (54, 50, 41)
+    g = np.stack(np.meshgrid(*[np.arange(k) for k in size], indexing='ij'), -1).reshape(-1, 3) * h + lo
+    near = cKDTree(pts).query(g)[0]
+    t = np.interp(g[:, 1], fine[:, 0], np.arange(r))
+    hx, hz = [np.interp(g[:, 1], fine[:, 0], fine[:, k]) for k in (1, 2)]
+    inside = (np.abs(g[:, 0]) / hx) ** 2.5 + (np.abs(g[:, 2]) / hz) ** 2.5 < 1
+    inside &= g[:, 1] > HANDLE[0, 0]
+    grid = np.where(inside, -near, near).reshape(size)
+    return lambda p: ndimage.map_coordinates(grid, ((p - lo) / h).T, order=1, mode='nearest')
+
+
+DISTANCE = {'shaft': lambda p: np.hypot(p[:, 1], p[:, 2]) - SHAFT_R, 'handle': handle_distance()}
+
+
+def hold(V, what):
+    """Closes the left hand of V on the shaft or the handle. Also returns the joints."""
     head = {n: V[J[b['head']]].mean(0) for n, b in bones.items()}
     tail = {n: V[J[b['tail']]].mean(0) for n, b in bones.items()}
     across = unit(head['finger5-1.L'] - head['finger2-1.L'])
     along = unit(head['finger3-1.L'] - head['wrist.L'])
+    along = unit(along - (along @ across) * across)
     palm = unit(np.cross(across, along))
     if (tail['finger3-3.L'] - head['finger3-1.L']) @ palm < 0:
         palm = -palm
-    moved, total = np.zeros_like(V), np.zeros(len(V))
-    for f in range(1, 6):
-        R, t = np.eye(3), np.zeros(3)
-        for s, a in zip((1, 2, 3), (0.25, 0.55, 0.5) if f == 1 else (0.95, 1.35, 0.8)):
-            n = f'finger{f}-{s}.L'
+    parts = {f: [f'finger{f}-{s}.L' for s in (1, 2, 3)] for f in range(1, 6)}
+    W3 = {n: np.zeros(len(V)) for f in parts.values() for n in f}
+    for n in W3:
+        for i, w in raw[n].items():
+            W3[n][i] = w
+    total = sum(W3.values())
+    fingers = {f: np.flatnonzero(sum(W3[n] for n in parts[f]) > 0.02) for f in parts}
+    of = {n: W3[n] > 0.6 for n in W3}
+    flat = np.array(sorted(i for n, ws in raw.items() if n.startswith(('wrist', 'metacarpal')) and n.endswith('.L') for i, w in ws.items() if w > 0.4 and total[i] < 0.5))
+    # The shaft lies across the roots of the fingers, a little towards the heel of the hand on the side of the little one.
+    knuckle = sum(head[f'finger{f}-1.L'] for f in (2, 3, 4, 5)) / 4
+    tilt = 0.16 if what == 'shaft' else 0.0
+    bar = unit(across - np.tan(tilt) * along)
+    ahead = unit(np.cross(palm, bar))
+    ahead = ahead if ahead @ along > 0 else -ahead
+    frame = np.array([bar, palm, ahead])
+    dist = lambda P, o: DISTANCE[what]((P - o) @ frame.T)
+    # The palm rests on it.
+    near = V[flat][np.abs((V[flat] - knuckle) @ ahead) < 0.045]
+    spot = lambda depth: knuckle + depth * palm + (-0.006 if what == 'shaft' else -0.002) * ahead
+    a, b = 0.0, 0.08
+    for _ in range(30):
+        m = (a + b) / 2
+        a, b = (a, m) if dist(near, spot(m)).min() > -0.0015 else (m, b)
+    o = spot(b)
+
+    def bend(f, x):
+        """Where the vertices of a finger go: x[0] sideways, then the three joints."""
+        idx, R, t, out = fingers[f], np.eye(3), np.zeros(3), 0
+        for s, n in enumerate(parts[f]):
             d = unit(tail[n] - head[n])
-            axis = unit(np.cross(d, palm)) if f > 1 else unit(0.55 * np.cross(d, palm) + 0.6 * along)
-            Rj = rot(axis, a)
-            # Rotate about this joint in the rest pose, then apply what the parents already did.
+            if f > 1:
+                Rj = rot(np.cross(d, palm), x[s + 1])
+                if s == 0:
+                    Rj = Rj @ rot(palm, x[0])
+            elif s == 0:
+                Rj = rot(along, x[0]) @ rot(palm, x[1])
+            else:
+                # The thumb bends in its own plane, which turns with its root.
+                Rj = rot(unit(np.cross(d, unit(0.8 * across + 0.6 * palm))), x[s + 1])
             t = R @ (head[n] - Rj @ head[n]) + t
             R = R @ Rj
-            for i, w in raw[n].items():
-                moved[i] += w * (R @ V[i] + t)
-                total[i] += w
-    knuckle = sum(head[f'finger{f}-1.L'] for f in (2, 3, 4, 5)) / 4
+            out = out + W3[n][idx, None] * (V[idx] @ R.T + t - V[idx])
+            end = R @ tail[n] + t
+        return out, end
+
+    P = V.copy()
+
+    def solve(f, cost, starts):
+        best = min((minimize(cost, x, method='Nelder-Mead', options={'maxiter': 500, 'xatol': 1e-3, 'fatol': 1e-9}) for x in starts), key=lambda r: r.fun)
+        P[fingers[f]] += bend(f, best.x)[0]
+        return best
+
+    said = []
+    for f in (2, 3, 4, 5):
+        seg = [of[n][fingers[f]] for n in parts[f]]
+        d0 = unit(tail[parts[f][0]] - head[parts[f][0]])
+        side = np.arcsin(np.clip(d0 @ bar, -1, 1))
+
+        def cost(x, f=f, seg=seg, idx=fingers[f]):
+            Q, end = bend(f, x)
+            Q = Q + P[idx]
+            d = dist(Q, o)
+            c = sum((min(0.02, d[k].min()) + 0.0012) ** 2 for k in seg) * (1e4 if what == 'shaft' else 1500) + 2e5 * (np.minimum(0, d + 0.002) ** 2).sum() / len(d)
+            wide = (end - head[parts[f][0]]) @ bar
+            lim = np.array([[-0.4, 0.4], [0.0, 1.5], [0.1, 1.9], [0.05, 1.25]])
+            out = np.maximum(0, lim[:, 0] - x) + np.maximum(0, x - lim[:, 1])
+            return c + 40 * wide * wide * 5 + 10 * (out ** 2).sum() + (0.01 * (x[2] - 1.7 * x[3]) ** 2 + 0.02 * (x[1] - 1.1) ** 2 if what == 'shaft' else 0.6 * ((x[1] - 0.6) ** 2 + (x[2] - 0.8) ** 2 + (x[3] - 0.4) ** 2) + 0.6 * (x[0] - (-0.22, 0.03, 0.0, 0.12)[f - 2]) ** 2)
+
+        r = solve(f, cost, [np.array([k * side, a, b, c]) for k in (-1, 1) for a, b, c in ((0.6, 0.9, 0.5), (1.1, 1.2, 0.7))])
+        said.append(r.x.round(2))
+    held = np.concatenate([fingers[f] for f in (2, 3, 4, 5)])
+    held = held[of[parts[2][1]][held] | of[parts[2][2]][held] | of[parts[3][1]][held] | of[parts[3][2]][held] | of[parts[2][0]][held]]
+    n_ = normals(P, body[:, :, 0], np.arange(len(V)))
+    tree = cKDTree(P[held])
+    seg = [of[n][fingers[1]] for n in parts[1]]
+    index = (P[of[parts[2][1]]].mean(0) - o) @ bar
+    goal = o + (palm * (SHAFT_R + 0.018) + bar * (index + 0.004) + ahead * 0.002 if what == 'shaft' else palm * 0.024 + bar * (index + 0.012) - ahead * 0.010)
+
+    def cost(x):
+        Q, end = bend(1, x)
+        Q = Q + P[fingers[1]]
+        k = tree.query(Q)[1]
+        other = ((Q - P[held[k]]) * n_[held[k]]).sum(1)
+        far = np.linalg.norm(Q - P[held[k]], axis=1)
+        d = np.minimum(dist(Q, o), np.where(far < 0.02, other, 0.02))
+        c = sum((min(0.02, d[s].min()) + 0.0008) ** 2 for s in seg[2:]) * 1e4 + 2e5 * (np.minimum(0, d + 0.0015) ** 2).sum() / len(d)
+        lim = np.array([[-1.1, 1.1], [-0.9, 0.9], [-0.1, 1.0], [-0.1, 1.2]])
+        out = np.maximum(0, lim[:, 0] - x) + np.maximum(0, x - lim[:, 1])
+        return c + 1500 * ((end - goal) ** 2).sum() + 10 * (out ** 2).sum() + 0.01 * (x ** 2).sum()
+
+    r = solve(1, cost, [np.array([a, b, 0.4, 0.5]) for a in (-0.7, 0, 0.7) for b in (-0.5, 0, 0.5)])
+    said.append(r.x.round(2))
+    touch = [round(1000 * float(dist(P[of[n]], o).min()), 1) for f in parts for n in parts[f]]
+    print(what, 'bends', [list(map(float, x)) for x in said], 'gaps mm', touch)
     joints = {
         'pelvis': [0, *head['upperleg01.L'][1:]], 'spine': head['spine04'], 'chest': head['spine02'], 'neck': head['neck01'], 'head': head['head'],
-        'clav': head['clavicle.L'], 'shoulder': head['upperarm01.L'], 'elbow': head['lowerarm01.L'], 'wrist': head['wrist.L'], 'grip': knuckle + 0.033 * palm + 0.004 * along,
-        'hip': head['upperleg01.L'], 'knee': head['lowerleg01.L'], 'ankle': head['foot.L'], 'gripAxis': across,
+        'clav': head['clavicle.L'], 'shoulder': head['upperarm01.L'], 'elbow': head['lowerarm01.L'], 'wrist': head['wrist.L'], 'grip': o,
+        'hip': head['upperleg01.L'], 'knee': head['lowerleg01.L'], 'ankle': head['foot.L'], 'gripAxis': bar,
     }
-    return V + moved - total[:, None] * V, joints
+    return P, joints, {'top': o, 'topAxis': bar, 'topPalm': palm}
 
 
-SHAPES, JOINTS = zip(*[curl(build(*b)) for b in BUILDS.values()])
+def normals(P, T, key):
+    """Smooth normals, across the edges of the pieces too: vertices with the same key are one."""
+    n = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
+    out = np.zeros((key.max() + 1, 3))
+    for k in range(3):
+        np.add.at(out, key[T[:, k]], n)
+    # The other half mirrors this one.
+    out[np.unique(key[np.abs(P[:, 0]) < 1e-4])] *= [0, 1, 1]
+    return unit(out)[key]
+
+
+SHAPES, JOINTS = [], []
+TOPS = []
+for b in BUILDS.values():
+    open_hand = build(*b)
+    P, js, _ = hold(open_hand, 'shaft')
+    top, _, more = hold(open_hand, 'handle')
+    SHAPES.append(P)
+    TOPS.append(top)
+    JOINTS.append({**js, **more})
 V = SHAPES[0]
 
 # ---------------------------------------------------------------- weights
@@ -216,6 +345,7 @@ class Piece:
             self.T = np.array(T)
         self.uv = self.cut(VT[self.ids])
         self.P = [self.of(S) for S in SHAPES]
+        self.tops = [self.of(S) for S in TOPS]
         self.W = self.of(W)
 
     def cut(self, a):
@@ -227,17 +357,6 @@ class Piece:
 
     def __len__(self):
         return len(self.uv)
-
-
-def normals(P, T, key):
-    """Smooth normals, across the edges of the pieces too: vertices with the same key are one."""
-    n = np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]])
-    out = np.zeros((key.max() + 1, 3))
-    for k in range(3):
-        np.add.at(out, key[T[:, k]], n)
-    # The other half mirrors this one.
-    out[np.unique(key[np.abs(P[:, 0]) < 1e-4])] *= [0, 1, 1]
-    return unit(out)[key]
 
 
 def simplify(p, count, focus=None):
@@ -290,6 +409,7 @@ def simplify(p, count, focus=None):
     mix = lambda a: (a[p.T[F]] * B[:, :, None]).sum(1)
     out.T, out.uv, out.W = T, mix(p.uv), mix(p.W)
     out.P = [mix(P) for P in p.P]
+    out.tops = [mix(P) for P in getattr(p, 'tops', [])]
     out.N = [mix(N) for N in p.N]
     on = np.abs(Q[:, 0]) < 1e-5
     for P in out.P:
@@ -307,7 +427,7 @@ look = lambda P: 1 + 1.3 * step(P[:, 2], 0.02, 0.09)
 low = {
     'suit': simplify(pieces['suit'], 1750, lambda P: 1 + 0 * P[:, 0]),
     'neck': simplify(pieces['neck'], 170),
-    'hand': simplify(pieces['hand'], 620),
+    'hand': simplify(pieces['hand'], 760),
     'foot': simplify(pieces['foot'], 330),
     'face': simplify(pieces['face'], 1050, look),
 }
@@ -717,13 +837,15 @@ ws = np.take_along_axis(W3, order, 1)
 ws = np.round(255 * ws / ws.sum(1, keepdims=True)).astype(int)
 ws[:, 0] += 255 - ws.sum(1)
 hair = [np.vstack(r.P) for r in HAIR]
+tops = low['hand'].tops
 # As they are written below, or x = 0 would not come out as 0.
-lo = np.floor(1e4 * np.minimum.reduce([a.min(0) for a in P3 + hair])) / 1e4
-hi = np.ceil(1e4 * np.maximum.reduce([a.max(0) for a in P3 + hair])) / 1e4
+lo = np.floor(1e4 * np.minimum.reduce([a.min(0) for a in P3 + hair + tops])) / 1e4
+hi = np.ceil(1e4 * np.maximum.reduce([a.max(0) for a in P3 + hair + tops])) / 1e4
 pack = lambda a: np.round((a - lo) / (hi - lo) * 65535).astype('<u2').tobytes()
 packuv = lambda a: np.round(np.clip(a, 0, 1) * 65535).astype('<u2').tobytes()
 blob = b''.join(pack(a) for a in P3) + packuv(UV) + T3.astype('<u2').tobytes()
 blob += b''.join(b''.join(pack(a) for a in r.P) + packuv(r.uv) + r.T.astype('<u2').tobytes() for r in HAIR)
+blob += b''.join(pack(a) for a in tops)
 blob += order.astype('u1').tobytes() + ws.astype('u1').tobytes() + UNDER.astype('u1').tobytes()
 vec = lambda v: '[' + ', '.join(f'{x:.4f}' for x in v) + ']'
 with open(f'{ROOT}/src/body-data.ts', 'w') as f:
@@ -733,6 +855,7 @@ with open(f'{ROOT}/src/body-data.ts', 'w') as f:
     f.write(f'/** Where the skin starts, vertices and triangles; before it comes the suit. */\nexport const SKIN_FROM = {list(first["neck"])};\n')
     f.write(f'/** Vertices from here on have a place in the texture for each side: the eyes, then the face. */\nexport const EYES_FROM = {first["eye"][0]};\nexport const FACE_FROM = {first["face"][0]};\n')
     f.write(f'export const FACE_TRI = {first["eye"][1]};\n')
+    f.write(f'/** Vertices of the hand, first and how many; at the end of the data they come again, holding the handle. */\nexport const HAND = [{first["hand"][0]}, {len(low["hand"].uv)}];\n')
     f.write(f'export const HAIR = {json.dumps([[len(r.uv), len(r.T)] for r in HAIR])};\n')
     f.write(f'/** The skin tone the texture is painted in. */\nexport const SKIN_TONE = [{", ".join(str(int(t)) for t in tone)}];\n')
     f.write(f'/** The disc of an eye in the texture: middle and radius. */\nexport const EYE_DISC = [{EYE_AT[0]:.4f}, {EYE_AT[1]:.4f}, {EYE_R}];\n')
