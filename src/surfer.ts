@@ -1,15 +1,13 @@
 import * as THREE from 'three';
-import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
-import { BONE_COUNT, bodyMaterial, boneIndex, buildBody, buildHair, hairMaterial, type BodyBone, type BodyModel, type BodyUniforms } from './body';
-import { BOARDS, BODIES, DEFAULT_LOOK, FACES, PADDLES, paintFace, type BoardSpec, type Look, type PaddleSpec } from './looks';
+import { BONE_COUNT, boneIndex, buildBody, buildHair, hairMaterial, skinMaterial, suitMaterial, type BodyBone, type BodyModel } from './body';
+import { BodyPaint } from './body-paint';
+import { BOARDS, BODIES, DEFAULT_LOOK, FACES, PADDLES, type BoardSpec, type Look, type PaddleSpec } from './looks';
+import { Hull } from './hull';
 import type { SurferPalette } from './palette';
+import { DETAIL, type Detail } from './quality';
 
-// Board (metres). Local +z is the nose, +x is the right rail.
-const RAIL = 0.05;
-const BOARD_CORE = 0.03;
-const BOARD_THICK = BOARD_CORE + 2 * RAIL;
-
-const SHAFT = 1.95;
+/** Grip to the root of the blade: with it about 2 m, a hand and a half above the head. */
+const SHAFT = 1.55;
 
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -63,183 +61,6 @@ const _f1 = new THREE.Vector3();
 const _f2 = new THREE.Vector3();
 const _f3 = new THREE.Vector3();
 
-function paintPad(ctx: CanvasRenderingContext2D, W: number, H: number, y0: number, y1: number): void {
-  ctx.fillStyle = 'rgba(210,210,200,0.9)';
-  ctx.beginPath();
-  ctx.roundRect(W * 0.14, H * y0, W * 0.72, H * (y1 - y0), W * 0.1);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(120,120,112,0.5)';
-  ctx.lineWidth = W * 0.012;
-  for (let i = 1; i < 8; i++) {
-    const y = H * (y0 + ((y1 - y0) * i) / 8);
-    ctx.beginPath();
-    ctx.moveTo(W * 0.16, y);
-    ctx.lineTo(W * 0.84, y);
-    ctx.stroke();
-  }
-}
-
-/** Deck designs: 0 the photo's board (orange nose, white stripes, yellow tail), 1 centre stripe, 2 colour blocks. */
-export function paintDeck(ctx: CanvasRenderingContext2D, p: SurferPalette, design: number): void {
-  const W = ctx.canvas.width;
-  const H = ctx.canvas.height;
-  ctx.fillStyle = p.board;
-  ctx.fillRect(0, 0, W, H);
-  if (design === 1) {
-    ctx.fillStyle = p.boardNose;
-    ctx.fillRect(W * 0.42, 0, W * 0.16, H);
-    ctx.fillStyle = p.boardTail;
-    ctx.fillRect(0, H * 0.84, W, H * 0.16);
-    ctx.strokeStyle = 'rgba(255,255,255,0.6)';
-    ctx.lineWidth = W * 0.015;
-    ctx.strokeRect(W * 0.08, H * 0.05, W * 0.84, H * 0.9);
-    paintPad(ctx, W, H, 0.38, 0.8);
-    return;
-  }
-  if (design === 2) {
-    ctx.fillStyle = p.boardNose;
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(W, 0);
-    ctx.lineTo(W, H * 0.22);
-    ctx.lineTo(0, H * 0.3);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = p.boardTail;
-    ctx.beginPath();
-    ctx.moveTo(0, H * 0.78);
-    ctx.lineTo(W, H * 0.7);
-    ctx.lineTo(W, H);
-    ctx.lineTo(0, H);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.8)';
-    ctx.lineWidth = W * 0.02;
-    ctx.beginPath();
-    ctx.moveTo(0, H * 0.32);
-    ctx.lineTo(W, H * 0.24);
-    ctx.moveTo(0, H * 0.76);
-    ctx.lineTo(W, H * 0.68);
-    ctx.stroke();
-    paintPad(ctx, W, H, 0.4, 0.74);
-    return;
-  }
-
-  const nose = ctx.createLinearGradient(0, 0, 0, H * 0.4);
-  nose.addColorStop(0, p.boardNose);
-  nose.addColorStop(0.55, p.boardNose);
-  nose.addColorStop(1, p.board);
-  ctx.fillStyle = nose;
-  ctx.fillRect(0, 0, W, H * 0.4);
-
-  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-  ctx.lineWidth = W * 0.045;
-  for (let i = 0; i < 3; i++) {
-    const y = H * (0.2 + i * 0.065);
-    ctx.beginPath();
-    ctx.moveTo(W * 0.1, y + W * 0.25);
-    ctx.lineTo(W * 0.9, y - W * 0.25);
-    ctx.stroke();
-  }
-
-  paintPad(ctx, W, H, 0.36, 0.76);
-
-  const tail = ctx.createLinearGradient(0, H * 0.7, 0, H);
-  tail.addColorStop(0, 'rgba(0,0,0,0)');
-  tail.addColorStop(0.35, p.boardTail);
-  tail.addColorStop(1, p.boardTail);
-  ctx.fillStyle = tail;
-  ctx.fillRect(0, H * 0.7, W, H * 0.3);
-  ctx.fillStyle = p.board;
-  ctx.beginPath();
-  ctx.moveTo(W * 0.5, H * 0.72);
-  ctx.lineTo(W * 0.68, H * 0.86);
-  ctx.lineTo(W * 0.32, H * 0.86);
-  ctx.closePath();
-  ctx.fill();
-}
-
-/** Plan-shape outline (nose pointiness and tail shape from the spec); the bevel adds the rail back to full width. */
-function boardOutline(b: BoardSpec): THREE.Shape {
-  const w = b.halfW - RAIL;
-  const N = b.nose;
-  const T = b.tail;
-  const p = b.pointy;
-  const s = new THREE.Shape();
-  const side = (sx: number) => {
-    // from the widest tail point up to the nose tip
-    s.bezierCurveTo(sx * w * (1.03 - 0.03 * p), N - (1.3 + 0.25 * p), sx * w * (0.62 - 0.34 * p), N - (0.02 + 0.5 * p), 0, N);
-  };
-  if (b.tailShape === 'squash') {
-    s.moveTo(0, T);
-    s.lineTo(w * 0.55, T);
-    s.bezierCurveTo(w * 0.9, T + 0.04, w * 1.02, T + 0.45, w, T + 1.0);
-    side(1);
-    s.bezierCurveTo(-w * (0.62 - 0.34 * p), N - (0.02 + 0.5 * p), -w * (1.03 - 0.03 * p), N - (1.3 + 0.25 * p), -w, T + 1.0);
-    s.bezierCurveTo(-w * 1.02, T + 0.45, -w * 0.9, T + 0.04, -w * 0.55, T);
-    s.lineTo(0, T);
-  } else if (b.tailShape === 'pin') {
-    s.moveTo(0, T);
-    s.bezierCurveTo(w * 0.25, T + 0.08, w * 0.98, T + 0.6, w, T + 1.1);
-    side(1);
-    s.bezierCurveTo(-w * (0.62 - 0.34 * p), N - (0.02 + 0.5 * p), -w * (1.03 - 0.03 * p), N - (1.3 + 0.25 * p), -w, T + 1.1);
-    s.bezierCurveTo(-w * 0.98, T + 0.6, -w * 0.25, T + 0.08, 0, T);
-  } else {
-    s.moveTo(0, T);
-    s.bezierCurveTo(w * 0.6, T, w * 1.02, T + 0.45, w, T + 1.0);
-    side(1);
-    s.bezierCurveTo(-w * (0.62 - 0.34 * p), N - (0.02 + 0.5 * p), -w * (1.03 - 0.03 * p), N - (1.3 + 0.25 * p), -w, T + 1.0);
-    s.bezierCurveTo(-w * 1.02, T + 0.45, -w * 0.6, T, 0, T);
-  }
-  return s;
-}
-
-function boardGeometry(b: BoardSpec): THREE.BufferGeometry {
-  let geo: THREE.BufferGeometry = new THREE.ExtrudeGeometry(boardOutline(b), {
-    depth: BOARD_CORE,
-    bevelEnabled: true,
-    bevelSize: RAIL,
-    bevelThickness: RAIL,
-    bevelSegments: 6,
-    curveSegments: 28,
-  });
-  geo.rotateX(Math.PI / 2);
-  geo.translate(0, BOARD_CORE + RAIL, 0);
-  geo = mergeVertices(geo, 1e-4);
-  // Rocker: the nose and tail kick up a little.
-  const pos = geo.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const z = pos.getZ(i);
-    const nose = Math.max(0, (z - 0.4) / (b.nose - 0.4));
-    const tail = Math.max(0, (-z - 0.7) / (-b.tail - 0.7));
-    pos.setY(i, pos.getY(i) + b.rocker * (0.1 * nose * nose + 0.035 * tail * tail));
-  }
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/** Swept-back fin, built in (along-board, height) and turned to sit under the tail. */
-function finGeometry(scale: number, x: number, z: number, toe: number): THREE.BufferGeometry {
-  const s = new THREE.Shape();
-  s.moveTo(-0.24, 0);
-  s.lineTo(0.0, 0);
-  s.bezierCurveTo(0.04, -0.1, 0.1, -0.18, 0.11, -0.25);
-  s.bezierCurveTo(0.02, -0.21, -0.14, -0.12, -0.24, 0);
-  const geo = new THREE.ExtrudeGeometry(s, { depth: 0.012, bevelEnabled: true, bevelSize: 0.004, bevelThickness: 0.004, bevelSegments: 2, curveSegments: 12 });
-  geo.scale(scale, scale, 1);
-  geo.rotateY(Math.PI / 2 + toe);
-  geo.translate(x - 0.01, 0.01, z);
-  return geo;
-}
-
-function finGeometries(b: BoardSpec): THREE.BufferGeometry[] {
-  const fins = [finGeometry(b.fins === 3 ? 0.85 : 1, 0, b.tail + 0.32, 0)];
-  if (b.fins === 3) {
-    fins.push(finGeometry(0.7, -b.halfW * 0.55, b.tail + 0.55, 0.08), finGeometry(0.7, b.halfW * 0.55, b.tail + 0.55, -0.08));
-  }
-  return fins;
-}
-
 /** Teardrop paddle blade in the paddle's local xy plane, +y running down the shaft. */
 function bladeGeometry(pd: PaddleSpec): THREE.BufferGeometry {
   const L = pd.bladeLen;
@@ -259,20 +80,20 @@ export class SurferRig {
   readonly group = new THREE.Group();
   private body = new THREE.Group();
   private board = new THREE.Group();
+  readonly hull: Hull;
   private deckCanvas = document.createElement('canvas');
   private deckTex: THREE.CanvasTexture;
-  private faceCanvas = document.createElement('canvas');
-  private faceTex: THREE.CanvasTexture;
-  private photo: HTMLImageElement | null = null;
-  private readonly look: Look;
-  private readonly boardSpec: BoardSpec;
+  private glossCanvas = document.createElement('canvas');
+  private glossTex: THREE.CanvasTexture;
+  private readonly paint: BodyPaint;
+  readonly boardSpec: BoardSpec;
   private readonly model: BodyModel;
   private readonly bones: THREE.Bone[] = [];
   private readonly skeleton: THREE.Skeleton;
-  private readonly uniforms: BodyUniforms;
   private mats: {
-    body: THREE.Material;
-    hair: THREE.Material;
+    suit: THREE.MeshStandardMaterial;
+    skin: THREE.MeshStandardMaterial;
+    hair: THREE.MeshStandardMaterial;
     board: THREE.MeshPhysicalMaterial;
     fin: THREE.MeshStandardMaterial;
     paddle: THREE.MeshStandardMaterial;
@@ -298,46 +119,38 @@ export class SurferRig {
   private bladeTip = new THREE.Vector3(0.6, -0.2, 0.6);
   private kneeHint = new THREE.Vector3(0, 0, 1);
 
-  constructor(palette: SurferPalette, look: Look = DEFAULT_LOOK) {
-    this.look = look;
+  constructor(palette: SurferPalette, look: Look = DEFAULT_LOOK, detail: Pick<Detail, 'riderSize' | 'folds'> = DETAIL.high) {
     const bs = BOARDS[look.board] ?? BOARDS[0];
     const pd = PADDLES[look.paddle] ?? PADDLES[0];
     const fc = FACES[look.face] ?? FACES[0];
     this.boardSpec = bs;
-    this.model = buildBody(BODIES[look.body] ?? BODIES[0]);
+    const build = BODIES[look.body] ? look.body : 0;
+    this.model = buildBody(build, fc.hair);
+    this.paint = new BodyPaint(look, this.model.geometry, detail.riderSize);
     const m = (c: string, rough = 0.6) => new THREE.MeshStandardMaterial({ color: c, roughness: rough });
-    this.deckCanvas.width = 128;
-    this.deckCanvas.height = 512;
+    this.hull = new Hull(bs);
+    this.deckCanvas.width = 512;
+    this.deckCanvas.height = 1024;
     this.deckTex = new THREE.CanvasTexture(this.deckCanvas);
     this.deckTex.colorSpace = THREE.SRGBColorSpace;
-    this.deckTex.wrapS = THREE.ClampToEdgeWrapping;
-    this.deckTex.wrapT = THREE.ClampToEdgeWrapping;
-    this.deckTex.repeat.set(1 / (2 * bs.halfW + 0.06), 1 / (bs.nose - bs.tail));
-    this.deckTex.offset.set((bs.halfW + 0.03) / (2 * bs.halfW + 0.06), -bs.tail / (bs.nose - bs.tail));
-    this.faceCanvas.width = 256;
-    this.faceCanvas.height = 256;
-    this.faceTex = new THREE.CanvasTexture(this.faceCanvas);
-    this.faceTex.colorSpace = THREE.SRGBColorSpace;
-    this.uniforms = {
-      suit: { value: new THREE.Color() },
-      skin: { value: new THREE.Color() },
-      hair: { value: new THREE.Color() },
-      face: { value: this.faceTex },
-      scalp: { value: fc.hair ? 1 : 0 },
-    };
+    this.deckTex.anisotropy = 8;
+    this.glossCanvas.width = 256;
+    this.glossCanvas.height = 512;
+    this.glossTex = new THREE.CanvasTexture(this.glossCanvas);
     this.mats = {
-      body: bodyMaterial(this.uniforms, this.model.joints),
-      hair: hairMaterial(this.uniforms),
-      board: new THREE.MeshPhysicalMaterial({ map: this.deckTex, roughness: 0.42, clearcoat: 0.7, clearcoatRoughness: 0.18 }),
+      suit: suitMaterial(this.paint.suit, this.paint.detail, detail.folds),
+      skin: skinMaterial(this.paint.skin),
+      hair: hairMaterial(this.paint.strands),
+      board: new THREE.MeshPhysicalMaterial({ map: this.deckTex, roughnessMap: this.glossTex, clearcoat: 0.8, clearcoatMap: this.glossTex, clearcoatRoughness: 0.12 }),
       fin: m('#1d2328', 0.45),
       paddle: m(palette.paddle, 0.45),
       blade: m(palette.blade, 0.35),
     };
 
-    this.board.add(new THREE.Mesh(boardGeometry(bs), this.mats.board));
-    for (const fin of finGeometries(bs)) this.board.add(new THREE.Mesh(fin, this.mats.fin));
+    this.board.add(new THREE.Mesh(this.hull.geometry(), this.mats.board));
+    for (const fin of this.hull.finGeometries()) this.board.add(new THREE.Mesh(fin, this.mats.fin));
 
-    const skin = new THREE.SkinnedMesh(this.model.geometry, this.mats.body);
+    const skin = new THREE.SkinnedMesh(this.model.geometry, [this.mats.suit, this.mats.skin]);
     skin.frustumCulled = false;
     const inverses: THREE.Matrix4[] = [];
     for (let i = 0; i < BONE_COUNT; i++) {
@@ -350,7 +163,7 @@ export class SurferRig {
     }
     this.skeleton = new THREE.Skeleton(this.bones, inverses);
     skin.bind(this.skeleton, new THREE.Matrix4());
-    if (fc.hair) this.bones[boneIndex('head')].add(new THREE.Mesh(buildHair(this.model, fc.hair), this.mats.hair));
+    if (fc.hair !== null) this.bones[boneIndex('head')].add(new THREE.Mesh(buildHair(this.model, build, fc.hair), this.mats.hair));
 
     const shaft = new THREE.Mesh(new THREE.CylinderGeometry(pd.shaftR, pd.shaftR, SHAFT, 10), this.mats.paddle);
     shaft.position.y = SHAFT / 2;
@@ -371,17 +184,8 @@ export class SurferRig {
       collar.position.y = SHAFT * 0.42;
       this.paddle.add(collar);
     }
-    if (look.facePhoto) {
-      const img = new Image();
-      img.onload = () => {
-        this.photo = img;
-        this.repaintFace();
-      };
-      img.src = look.facePhoto;
-    }
 
     this.body.add(skin, this.paddle);
-    this.body.position.y = BOARD_THICK;
     this.group.add(this.board, this.body);
     this.group.traverse((o) => {
       o.castShadow = true;
@@ -390,20 +194,23 @@ export class SurferRig {
     this.pose(0, 0, 0, 1);
   }
 
-  setPalette(p: SurferPalette): void {
-    this.uniforms.suit.value.set(p.wetsuit);
-    this.uniforms.skin.value.set(p.skin);
-    this.uniforms.hair.value.set(p.hair);
-    this.mats.paddle.color.set(p.paddle);
-    this.mats.blade.color.set(p.blade);
-    paintDeck(this.deckCanvas.getContext('2d')!, p, this.boardSpec.deck);
-    this.deckTex.needsUpdate = true;
-    this.repaintFace();
+  /** Height of the deck under the feet. */
+  private deckY(): number {
+    return this.hull.deckY(0.15, this.body.position.z);
   }
 
-  private repaintFace(): void {
-    paintFace(this.faceCanvas.getContext('2d', { willReadFrequently: true })!, this.look.face, this.uniforms.skin.value.getStyle(), this.uniforms.hair.value.getStyle(), this.photo);
-    this.faceTex.needsUpdate = true;
+  /** Where the tip of the paddle blade is in the world. */
+  blade(out: THREE.Vector3): THREE.Vector3 {
+    return this.body.localToWorld(out.copy(this.bladeTip));
+  }
+
+  setPalette(p: SurferPalette): void {
+    this.paint.setPalette(p);
+    this.mats.hair.color.set(p.hair);
+    this.mats.paddle.color.set(p.paddle);
+    this.mats.blade.color.set(p.blade);
+    this.hull.paint(this.deckCanvas, this.glossCanvas, p);
+    this.deckTex.needsUpdate = this.glossTex.needsUpdate = true;
   }
 
   dispose(): void {
@@ -413,7 +220,8 @@ export class SurferRig {
     for (const mat of Object.values(this.mats)) mat.dispose();
     this.skeleton.dispose();
     this.deckTex.dispose();
-    this.faceTex.dispose();
+    this.glossTex.dispose();
+    this.paint.dispose();
   }
 
   private setBone(b: BodyBone, side: 1 | -1, p: THREE.Vector3, q: THREE.Quaternion): void {
@@ -448,6 +256,7 @@ export class SurferRig {
     const kHead = 1 - Math.exp(-7.7 * this.dt);
     this.body.position.z = approach(this.body.position.z, stance * 0.45, k);
     const rag = this.ragdoll;
+    if (rag === 0) this.body.position.y = this.deckY();
     const ra = this.ragT;
 
     let yaw: number;
@@ -455,18 +264,18 @@ export class SurferRig {
     let hipZ = -0.04;
     let lean: number;
     if (riding) {
-      // Side-on surf stance: feet wide across the stringer, front foot opened to the nose, knees bent
-      // and tucked in, hips back over the heels, chest forward, paddle skimming the face behind.
+      // Side-on surf stance: feet a good 60 cm apart over the stringer, the front one opened to the nose,
+      // knees bent and tucked in, hips back over the heels, chest up, paddle skimming the face behind.
       yaw = side * (Math.PI / 2 - 0.3);
-      hipY = 0.92 - 0.4 * crouch;
+      hipY = 0.93 - 0.36 * crouch;
       hipZ = -0.06 - 0.12 * crouch;
-      lean = 0.2 + 0.6 * crouch;
+      lean = 0.16 + 0.4 * crouch;
       const front = side === 1 ? this.footL : this.footR;
       const back = side === 1 ? this.footR : this.footL;
-      front.set(-side * 0.38, 0, 0.12);
-      back.set(side * 0.36, 0, -0.1);
-      this.toeL = side === 1 ? -0.55 : 0.12;
-      this.toeR = side === 1 ? -0.12 : 0.55;
+      front.set(-side * 0.31, 0, 0.1);
+      back.set(side * 0.31, 0, -0.08);
+      this.toeL = side === 1 ? -0.55 : -0.12;
+      this.toeR = side === 1 ? 0.12 : 0.55;
       this.grip.set(-side * 0.32, hipY + 0.3, 0.46);
       this.bladeTip.set(side * 1.1, -0.1, 0.55);
       this.kneeHint.set(-side * 0.35, 0, 1);
@@ -517,13 +326,13 @@ export class SurferRig {
     this.twist = approach(this.twist, rag > 0 ? 0 : THREE.MathUtils.clamp(turn, -1, 1) * 0.45, k);
     this.body.rotation.y = this.yaw;
 
-    // Trunk: the bend is shared out from the hips to the chest, the shoulders wind against the hips.
+    // Trunk: most of the bend is in the hips, the back stays nearly straight, the shoulders wind against the hips.
     const J = this.model.joints;
     const reach = riding ? -0.18 * side : rag > 0 || strokePhase === 0 ? 0 : 0.22 * side * Math.cos(strokePhase);
     const hips = _p.hips.set(0, this.hipY, this.hipZ);
-    const qPelvis = _q.pelvis.setFromEuler(_e.set(this.lean * 0.45, -0.4 * this.twist, 0, 'YXZ'));
-    const qSpine = _q.spine.setFromEuler(_e.set(this.lean * 0.85, 0.1 * this.twist + 0.4 * reach, 0, 'YXZ'));
-    const qChest = _q.chest.setFromEuler(_e.set(this.lean * 1.15, 0.9 * this.twist + reach, 0, 'YXZ'));
+    const qPelvis = _q.pelvis.setFromEuler(_e.set(this.lean * 0.7, -0.4 * this.twist, 0, 'YXZ'));
+    const qSpine = _q.spine.setFromEuler(_e.set(this.lean * 0.9, 0.1 * this.twist + 0.4 * reach, 0, 'YXZ'));
+    const qChest = _q.chest.setFromEuler(_e.set(this.lean * 1.12, 0.9 * this.twist + reach, 0, 'YXZ'));
     const spine = _p.spine.subVectors(J.spine, J.pelvis).applyQuaternion(qPelvis).add(hips);
     const chest = _p.chest.subVectors(J.chest, J.spine).applyQuaternion(qSpine).add(spine);
     const neck = _p.neck.subVectors(J.neck, J.chest).applyQuaternion(qChest).add(chest);
@@ -551,11 +360,13 @@ export class SurferRig {
       const thigh = _p.a.subVectors(knee, hip);
       const shin = _p.b.subVectors(ankle, knee);
       const axis = _p.axis.crossVectors(thigh, shin);
-      const qLeg = orient(this.offset(J.hip, J.knee, s, _p.r), X, thigh, axis, _q.a);
+      const qLeg = orient(this.offset(J.hip, J.knee, s, _p.r), X, thigh, axis, _q.leg);
       const swing = _q.b.setFromUnitVectors(_p.r.normalize(), _p.tmp.copy(thigh).applyQuaternion(_q.inv.copy(qPelvis).invert()).normalize()).premultiply(qPelvis);
       this.setBone('leg', s, hip, qLeg);
       this.setBone('legUp', s, hip, swing.slerp(qLeg, 0.4));
-      this.setBone('shin', s, knee, orient(this.offset(J.knee, J.ankle, s, _p.r), X, shin, axis, _q.a));
+      const qShin = orient(this.offset(J.knee, J.ankle, s, _p.r), X, shin, axis, _q.a);
+      this.setBone('shin', s, knee, qShin);
+      this.setBone('knee', s, knee, qLeg.slerp(qShin, 0.5));
       this.setBone('foot', s, ankle, _q.a.setFromEuler(_e.set(rag * 0.6, s === -1 ? this.toeL : this.toeR, 0)));
     }
 
@@ -575,9 +386,15 @@ export class SurferRig {
 
     // Arms: the hand on the paddle side holds the shaft, the other one the grip.
     for (const s of [-1, 1] as const) {
-      const shoulder = this.offset(J.chest, J.shoulder, s, _p.shoulder).applyQuaternion(qChest).add(chest);
       const low = s === side;
       const target = low ? lowHand : grip;
+      // The collar bone goes up and forward with the arm, or the shoulder would fold in on itself.
+      const shoulder = this.offset(J.chest, J.shoulder, s, _p.shoulder).applyQuaternion(qChest).add(chest);
+      const way = _p.tmp.subVectors(target, shoulder).normalize().applyQuaternion(_q.inv.copy(qChest).invert());
+      const qClav = _q.clav.setFromEuler(_e.set(0, -s * 0.28 * Math.max(0, way.z), s * THREE.MathUtils.clamp(0.4 * (way.y + 0.4), -0.05, 0.42), 'YXZ')).premultiply(qChest);
+      const clav = this.offset(J.chest, J.clav, s, _p.clav).applyQuaternion(qChest).add(chest);
+      this.setBone('clav', s, clav, qClav);
+      this.offset(J.clav, J.shoulder, s, shoulder).applyQuaternion(qClav).add(clav);
       const hint = _p.hint.set(s * 0.8, -0.75, riding ? -0.35 : -0.3);
       const upperLen = J.shoulder.distanceTo(J.elbow);
       const foreLen = J.elbow.distanceTo(J.wrist);
@@ -603,12 +420,13 @@ export class SurferRig {
       const r1 = this.offset(J.shoulder, J.elbow, s, _p.r);
       const r2 = this.offset(J.elbow, J.wrist, s, _p.r2);
       const axisR = _p.r3.crossVectors(r1, r2);
-      const qArm = orient(r1, axisR, upper, axis, _q.a);
+      const qArm = orient(r1, axisR, upper, axis, _q.arm);
       this.setBone('arm', s, shoulder, qArm);
-      const swing = _q.b.setFromUnitVectors(_p.tmp.copy(r1).normalize(), _p.tmp3.copy(upper).applyQuaternion(_q.inv.copy(qChest).invert()).normalize()).premultiply(qChest);
+      const swing = _q.b.setFromUnitVectors(_p.tmp.copy(r1).normalize(), _p.tmp3.copy(upper).applyQuaternion(_q.inv.copy(qClav).invert()).normalize()).premultiply(qClav);
       this.setBone('armUp', s, shoulder, swing.slerp(qArm, 0.45));
       const qFore = orient(r2, axisR, fore, axis, _q.a);
       this.setBone('fore', s, elbow, qFore);
+      this.setBone('elbow', s, elbow, qArm.slerp(qFore, 0.5));
       // The wrist's roll is spread along the forearm; its bend stays at the wrist.
       const roll = _q.b.copy(qHand).multiply(_q.inv.copy(qFore).invert());
       const f = _p.tmp.copy(fore).normalize();
@@ -633,7 +451,7 @@ export class SurferRig {
     this.ragT = age;
     const wob = progress * 0.15 * Math.sin(3.1 * age);
     this.body.rotation.set(-progress * 1.9 + wob, this.yaw + progress * 0.9, progress * 0.7 + 0.1 * progress * Math.sin(2.3 * age));
-    this.body.position.y = BOARD_THICK - progress * 0.4 + 0.04 * progress * Math.sin(2 * age);
+    this.body.position.y = this.deckY() - progress * 0.4 + 0.04 * progress * Math.sin(2 * age);
     this.body.position.x = progress * 1.3;
     this.board.rotation.z = progress * 0.9 + 0.08 * progress * Math.sin(2.7 * age);
     this.board.rotation.x = 0.15 * progress * Math.sin(1.9 * age);
@@ -643,7 +461,7 @@ export class SurferRig {
     this.ragdoll = 0;
     this.ragT = 0;
     this.body.rotation.set(0, this.yaw, 0);
-    this.body.position.set(0, BOARD_THICK, this.body.position.z);
+    this.body.position.set(0, this.deckY(), this.body.position.z);
     this.board.rotation.set(0, 0, 0);
   }
 }
@@ -654,5 +472,5 @@ const _e = new THREE.Euler();
 const vecs = <K extends string>(...names: K[]) => Object.fromEntries(names.map((n) => [n, new THREE.Vector3()])) as Record<K, THREE.Vector3>;
 const quats = <K extends string>(...names: K[]) => Object.fromEntries(names.map((n) => [n, new THREE.Quaternion()])) as Record<K, THREE.Quaternion>;
 
-const _p = vecs('hips', 'spine', 'chest', 'neck', 'hip', 'ankle', 'knee', 'hint', 'shoulder', 'elbow', 'hand', 'lowHand', 'dir', 'bar', 'axis', 'axis0', 'along0', 'a', 'b', 'r', 'r2', 'r3', 'tmp', 'tmp2', 'tmp3');
-const _q = quats('pelvis', 'spine', 'chest', 'neck', 'head', 'hand', 'a', 'b', 'inv');
+const _p = vecs('hips', 'spine', 'chest', 'neck', 'hip', 'ankle', 'knee', 'clav', 'hint', 'shoulder', 'elbow', 'hand', 'lowHand', 'dir', 'bar', 'axis', 'axis0', 'along0', 'a', 'b', 'r', 'r2', 'r3', 'tmp', 'tmp2', 'tmp3');
+const _q = quats('pelvis', 'spine', 'chest', 'neck', 'head', 'clav', 'arm', 'leg', 'hand', 'a', 'b', 'inv');

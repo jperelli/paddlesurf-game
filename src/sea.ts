@@ -4,6 +4,7 @@ import type { Bed } from './bed';
 import type { WaterPalette } from './palette';
 import { tileableFbm } from './noise';
 import { FoamField } from './foam';
+import { WAKE_SIZE } from './wake';
 import type { Detail } from './quality';
 
 // The water as it is drawn. The processor only hands over a small table with the state of every wave
@@ -51,12 +52,13 @@ function floorY(bed: Bed, x: number, z: number): number {
 
 /**
  * Tileable foam patterns. R: soft fbm. G: the lace foam breaks up into, the walls between big bubbles
- * of a cellular noise (1 on the walls). B: the same, finer.
+ * of a cellular noise (1 on the walls), torn open here and there. B: the same, finer.
  */
 function foamNoiseMap(size = 512): THREE.DataTexture {
   const a = tileableFbm(53, 4, 5);
   const wx = tileableFbm(71, 5, 4);
   const wz = tileableFbm(19, 5, 4);
+  const torn = tileableFbm(83, 7, 3);
   const cells = (n: number, seed: number) => {
     const pts = new Float32Array(n * n * 2);
     let s = seed;
@@ -95,12 +97,13 @@ function foamNoiseMap(size = 512): THREE.DataTexture {
       const u = i / size;
       const v = j / size;
       const n = a(u, v);
-      const du = u + 0.16 * (wx(u, v) - 0.5);
-      const dv = v + 0.16 * (wz(u, v) - 0.5);
+      const du = u + 0.2 * (wx(u, v) - 0.5);
+      const dv = v + 0.2 * (wz(u, v) - 0.5);
+      const whole = smoothstep(0.36, 0.56, torn(u, v));
       const k = (j * size + i) * 4;
       data[k] = 255 * Math.min(1, Math.max(0, 1.6 * n - 0.3));
-      data[k + 1] = 255 * Math.pow(Math.max(0, 1 - 1.25 * big(du, dv)), 2);
-      data[k + 2] = 255 * Math.pow(Math.max(0, 1 - 1.15 * small(du, dv)), 1.6);
+      data[k + 1] = 255 * Math.pow(Math.max(0, 1 - 1.25 * big(du, dv)), 2) * (0.25 + 0.75 * whole);
+      data[k + 2] = 255 * Math.pow(Math.max(0, 1 - 1.15 * small(du, dv)), 1.6) * (1.1 - 0.5 * whole);
       data[k + 3] = 255;
     }
   }
@@ -114,12 +117,15 @@ function foamNoiseMap(size = 512): THREE.DataTexture {
   return tex;
 }
 
-/** Tileable ripple normal map from a noise heightfield plus a little directional chop, so it does not read as a lattice. */
+/**
+ * Tileable ripple normal map from a noise heightfield plus a little directional chop, so it does not read as a lattice.
+ * Alpha holds twice the squared slope: against the mean slope of a mipmap it tells how much ripple the distance has blurred away.
+ */
 function rippleNormalMap(size = 256): THREE.DataTexture {
   const fbm = tileableFbm(31, 3, 5);
   const fine = tileableFbm(97, 16, 3);
   const h = (u: number, v: number): number =>
-    1.6 * fbm(u, v) + 0.5 * fine(u, v) + 0.08 * Math.sin(2 * Math.PI * (5 * u + 2 * v)) + 0.05 * Math.sin(2 * Math.PI * (-3 * u + 7 * v));
+    1.6 * fbm(u, v) + 0.5 * fine(u, v) + 0.04 * Math.sin(2 * Math.PI * (5 * u + 2 * v)) + 0.025 * Math.sin(2 * Math.PI * (-3 * u + 7 * v));
   const data = new Uint8Array(size * size * 4);
   const e = 1 / size;
   const strength = 0.07;
@@ -134,7 +140,7 @@ function rippleNormalMap(size = 256): THREE.DataTexture {
       data[k] = (n.x * 0.5 + 0.5) * 255;
       data[k + 1] = (n.y * 0.5 + 0.5) * 255;
       data[k + 2] = (n.z * 0.5 + 0.5) * 255;
-      data[k + 3] = 255;
+      data[k + 3] = Math.min(1, 2 * (n.x * n.x + n.y * n.y)) * 255;
     }
   }
   const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
@@ -276,18 +282,49 @@ varying float vFoam;
 varying float vFace;
 varying float vTear;
 varying float vDepth;
-varying vec2 vPlan;
-varying vec3 vTint;`;
+varying vec3 vPos;
+varying vec3 vTint;
+// Standing wave: how steep, height on its face as a share of the crest's, metres of water to the light behind it.
+varying vec3 vWall;
+// Whitewater: height of the lump (-1 hollow .. 1 head), and how fresh.
+varying vec2 vLump;`;
+
+/** Points along the outline of the board. */
+const HULL_N = 25;
+
+// The board as the water sees it: heading, where its middle is, half its size, and how far a point lies outside it.
+const HULL_GLSL = /* glsl */ `
+uniform vec3 uBoard;
+uniform vec4 uHull;
+// Half length, nothing, middle; and 1, or 0 once the board tumbles in a fall.
+uniform vec4 uHullSize;
+// Half its width from nose to tail, at points that crowd together towards the ends.
+uniform float uOutline[ ${HULL_N} ];
+
+// Along the board from its middle, and across it (towards its local +x).
+vec2 onBoard( vec2 p ) {
+	vec2 q = p - uBoard.xy;
+	return vec2( dot( q, uHull.xy ) - uHullSize.z, dot( q, vec2( uHull.y, - uHull.x ) ) );
+}
+
+float offBoard( vec2 b ) {
+	float at = acos( clamp( b.x / uHullSize.x, -1.0, 1.0 ) ) * ${f((HULL_N - 1) / Math.PI)};
+	int i = min( int( at ), ${HULL_N - 2} );
+	vec2 q = abs( b ) - vec2( uHullSize.x, mix( uOutline[ i ], uOutline[ i + 1 ], at - float( i ) ) );
+	return length( max( q, 0.0 ) ) + min( max( q.x, q.y ), 0.0 );
+}
+`;
 
 const vertexHead = (d: Detail, lip: boolean): string => /* glsl */ `
 ${WAVE_GLSL}
 ${VARYINGS}
+${HULL_GLSL}
 uniform highp sampler2D rowMap;
 uniform highp sampler2D bedMap;
 uniform sampler2D lumpMap;
 uniform float uTime;
 uniform float uMid;
-uniform vec3 uBoard;
+uniform vec2 uTrim;
 uniform vec3 uDeep;
 uniform vec3 uLit;
 uniform int uLips[ ${MAX_LIPS} ];
@@ -337,7 +374,10 @@ ${
 	float foamAmt = 0.0;
 	float rise = 0.0;
 	float face = 0.0;
+	float most = 0.0;
 	float tear = 0.0;
+	vec3 wall = vec3( 0.0, 0.0, 9.0 );
+	vec2 clump = vec2( 0.0 );
 	if ( plan.y > 42.0 ) {
 		float shoreFoam = min( 0.6, ( plan.y - 42.0 ) / 25.0 );
 		foamAmt = shoreFoam * ( 0.6 + 0.4 * calm * sin( x * 0.7 + uTime * 2.0 + plan.y ) );
@@ -367,7 +407,10 @@ ${
 		float slack = clamp( d > 0.0 ? ( 3.0 * L - d ) / ( 1.8 * L ) : ( 4.0 * L + d ) / ( 2.5 * L ), 0.0, 1.0 );
 		v += 0.8 * slack * ( d > 0.0 ? c.amp - y : y - c.amp );
 		rise = max( rise, g * min( 1.0, c.amp / 1.2 ) );
-		float f_ = min( 1.0, 1.5 * c.steep ) * min( 1.0, 2.0 * c.amp ) * ( d > 0.0 ? g : max( 0.0, 1.0 + 3.0 * d / L ) );
+		float stand = min( 1.0, 1.5 * c.steep ) * min( 1.0, 2.0 * c.amp );
+		float f_ = stand * ( d > 0.0 ? g : max( 0.0, 1.0 + 3.0 * d / L ) );
+		float wall_ = d > 0.0 ? stand * smoothstep( 0.03, 0.25, g ) : f_;
+		if ( wall_ > wall.x ) wall = vec3( wall_, g, 0.15 + 1.7 * min( c.amp, 1.4 ) * ( 1.0 - g ) );
 		face = max( face, f_ );
 		// White along the crest as it gets ready to go.
 		if ( c.steep > 0.4 && d > -0.3 * L && d < 0.1 * L ) {
@@ -388,7 +431,7 @@ ${
 			// Bigger waves make bigger lumps, but not in proportion.
 			float size = 1.0 / max( 1.0, sqrt( 0.6 * c.amp ) );
 			vec3 n1 = lump( vec2( 0.9 * size * x, 0.9 * size * d - 1.5 * uTime ) );
-			float rough = near * c.foam * g * ( 0.12 + 0.36 * min( c.amp, 2.5 ) ) * min( 1.0, 2.0 * c.amp );
+			float rough = near * c.foam * g * ( 0.14 + 0.44 * min( c.amp, 2.5 ) ) * min( 1.0, 2.0 * c.amp );
 			vec3 sum = 0.75 * vec3( n1.x, 0.9 * size * n1.yz );
 ${
   d.lumpOctaves > 1
@@ -404,19 +447,32 @@ ${
 			sum += 0.22 * vec3( 1.7 * abs( n3.x ) - 0.2, 1.7 * 3.6 * size * sign( n3.x ) * n3.yz );`
     : ''
 }
+			if ( c.foam * g > most ) {
+				most = c.foam * g;
+				clump = vec2( sum.x, exp( - max( 0.0, c.age ) / 5.0 ) ) * c.foam;
+			}
 			s.h += rough * sum.x;
 			s.hx += rough * sum.y;
 			s.hz += rough * sum.z;
 			float toe = ( 0.42 * L + 0.3 * c.amp ) * ( 1.25 + 0.7 * n1.x );
 			float old = exp( - max( 0.0, c.age ) / 7.0 );
-			float front = d > 0.0 ? clamp( 1.0 + ( toe - d ) / ( 0.35 * L ), 0.0, 1.0 ) : max( 0.0, 1.0 + ( d / L ) * ( 0.35 + 0.35 * ( 1.0 - old ) ) + 0.4 * n1.x );
+			float front = d > 0.0 ? clamp( 1.0 + ( toe - d ) / ( 0.16 * L ), 0.0, 1.0 ) : max( 0.0, 1.0 + ( d / L ) * ( 0.35 + 0.35 * ( 1.0 - old ) ) + 0.4 * n1.x );
 			foamAmt = max( foamAmt, c.foam * front * ( d > -0.6 * L ? 1.0 : 0.6 + 0.4 * old ) );
 			face *= 1.0 - c.foam;
+			wall.x *= 1.0 - c.foam;
 		}
 	}
 	float fwd = max( 0.02, 1.0 + s.lz );
 	seaNormal = normalize( vec3( s.hz * s.lx - fwd * s.hx, fwd, - s.hz ) );
 	seaPos = vec3( x, s.h, plan.y + s.l + billow );
+	// Water lies against the hull: it follows the bottom of the board, except under a nose that planes clear.
+	vec2 bd = onBoard( seaPos.xz );
+	float hug = uHullSize.w * ( 1.0 - smoothstep( 0.05, 0.8, offBoard( bd ) ) );
+	if ( hug > 0.0 ) {
+		float bottom = uBoard.z + uTrim.x * ( bd.x + uHullSize.z ) - uTrim.y * bd.y;
+		float want = bottom + 0.075 - 0.09 * max( 0.0, bd.x / uHullSize.x );
+		seaPos.y += hug * clamp( want - seaPos.y, -0.35, 0.3 );
+	}
 ${
   lip
     ? /* glsl */ `
@@ -441,6 +497,7 @@ ${
 		// The sheet is clear water at the root and shreds into white towards its edge.
 		foamAmt = max( foamAmt, min( 1.0, lc.thrown ) * clamp( ( q - ( under ? 0.55 : 0.2 ) ) / 0.5, 0.0, 1.0 ) + 0.25 * lump( vec2( 2.5 * x, 4.0 * q - 2.0 * uTime ) ).x );
 		face = min( 1.0, max( face, 0.8 * lc.steep ) );
+		wall = vec3( face, 1.0, 0.12 );
 		tear = max( 0.0, ( rq - 0.55 ) / 0.45 ) * min( 1.0, 1.6 * lc.thrown );
 	}`
     : ''
@@ -449,59 +506,132 @@ ${
 	vFoam = min( 1.0, foamAmt );
 	vFace = face;
 	vTear = tear;
-	vPlan = seaPos.xz;
+	vPos = seaPos;
+	vWall = wall;
+	vLump = clump;
 	vTint = mix( uDeep, uLit, min( 1.0, rise ) );
 	vDepth = seaPos.y - floorAt( seaPos.xz );
 }
 `;
 
-/** Scrolling layers of the ripple map at different scales, faded with distance and under foam. */
+/**
+ * Scrolling layers of the ripple map at different scales, each turned its own way so that the tile never shows.
+ * `slack` gathers the ripple too fine for these pixels, as the variance of its slope: it comes back as roughness.
+ */
 const ripples = (layers: number): string => /* glsl */ `
 	float eye = length( vViewPosition );
-	vec3 nA = texture2D( normalMap, vNormalMapUv + vec2( 0.021, 0.034 ) * uTime ).xyz * 2.0 - 1.0;
-	float rippleFade = clamp( 1.0 - eye / 110.0, 0.08, 1.0 ) * ( 1.0 - 0.6 * vFace );
+	float slack = 0.0;
+	float calmFace = 1.0 - 0.45 * face;
+	vec2 nA = ripple( vNormalMapUv + vec2( 0.021, 0.034 ) * uTime, 0.21, slack );
 ${
   layers < 2
-    ? `	vec3 mapN = normalize( vec3( 1.1 * nA.xy, nA.z ) );
-	mapN.xy = mix( mapN.xy * rippleFade, 2.0 * nA.xy, foamMask );`
-    : `	vec3 nB = texture2D( normalMap, vNormalMapUv * 2.3 + vec2( -0.047, 0.013 ) * uTime ).xyz * 2.0 - 1.0;
-	vec2 slope = 0.7 * nA.xy + 0.45 * nB.xy;
-${layers > 2 ? '	slope += 0.9 * ( texture2D( normalMap, vNormalMapUv * 0.41 + vec2( 0.009, -0.016 ) * uTime ).xy * 2.0 - 1.0 );' : '	slope *= 1.35;'}
-${layers > 3 ? '	slope += 0.5 * clamp( 1.0 - eye / 22.0, 0.0, 1.0 ) * ( texture2D( normalMap, vNormalMapUv * 6.1 + vec2( 0.11, 0.07 ) * uTime ).xy * 2.0 - 1.0 );' : ''}
-	vec3 mapN = normalize( vec3( slope, nA.z * nB.z ) );
-	mapN.xy = mix( mapN.xy * rippleFade, 2.2 * nB.xy + 1.2 * nA.xy, foamMask );`
-}`;
+    ? `	vec2 slope = 0.36 * nA;
+	vec2 rag = 0.6 * nA;
+	slack *= 3.0;`
+    : `	vec2 nB = TURN_B * ripple( vNormalMapUv * TURN_B * 2.3 + vec2( -0.047, 0.013 ) * uTime, 0.135, slack );
+	vec2 slope = 0.21 * nA + 0.135 * nB;
+	vec2 rag = 0.66 * nB + 0.36 * nA;
+${layers > 2 ? '	slope += 0.25 * ( TURN_C * ripple( vNormalMapUv * TURN_C * 0.37 + vec2( 0.009, -0.016 ) * uTime, 0.25, slack ) );' : '	slope *= 1.35;\n	slack *= 1.8;'}
+${
+  layers > 2
+    ? `	// Up a standing face the ripples are drawn out into ribs.
+	vec2 rib = texture2D( normalMap, vNormalMapUv * vec2( 2.3, 0.55 ) + vec2( 0.0, 0.05 * uTime ) ).xy * 2.0 - 1.0;
+	slope = mix( slope, 0.6 * slope + vec2( 0.3, 0.09 ) * rib, 0.8 * wall.x );`
+    : ''
+}
+${layers > 3 ? '	slope += 0.12 * clamp( 1.0 - eye / 22.0, 0.0, 1.0 ) * ripple( vNormalMapUv * 6.1 + vec2( 0.11, 0.07 ) * uTime, 0.0, slack );' : ''}`
+}
+	slope *= calmFace * ( 1.0 - 0.5 * smoothstep( 40.0, 200.0, eye ) );
+	vec3 mapN = normalize( vec3( mix( slope, rag, foamMask ), 1.0 ) );`;
 
 const FRAGMENT_HEAD = /* glsl */ `
 ${VARYINGS}
+${HULL_GLSL}
 uniform float uTime;
 uniform sampler2D foamMap;
 uniform sampler2D patchMap;
+uniform sampler2D wakeMap;
 uniform vec4 uPatch;
 uniform vec3 shallowColor;
 uniform vec3 foamColor;
-uniform vec3 sssColor;
+uniform vec3 clearColor;
+uniform vec3 uHullColor;
+uniform vec3 uRiderColor;
 uniform vec3 uSunView;
+uniform vec3 uSunDir;
 uniform vec3 uGlareColor;
-uniform float uGlare;`;
+uniform float uGlare;
+uniform vec3 uHazeSun;
+uniform vec3 uHazeFar;
+uniform float uHazeLow;
+
+const mat2 TURN_B = mat2( 0.788, 0.616, -0.616, 0.788 );
+const mat2 TURN_C = mat2( 0.454, -0.891, 0.891, 0.454 );
+
+// Rider (x) and board (y) in the way of a ray from the water: for their shadow and their reflection.
+vec2 inTheWay( vec3 from, vec3 dir ) {
+	vec2 to = uBoard.xy - from.xz;
+	float t = max( 0.0, dot( to, dir.xz ) / max( 1e-4, dot( dir.xz, dir.xz ) ) );
+	float h = from.y + t * dir.y - uBoard.z;
+	float miss = length( to - t * dir.xz );
+	float body = ( 1.0 - smoothstep( 0.08, 0.34 + 0.1 * t, miss ) ) * smoothstep( 0.05, 0.3, h ) * ( 1.0 - smoothstep( 1.45, 1.75, h ) );
+	float up = max( 0.0, uBoard.z + 0.12 - from.y ) / max( 0.05, dir.y );
+	float hull = ( 1.0 - smoothstep( -0.12 - 0.1 * up, 0.08 + 0.25 * up, offBoard( onBoard( from.xz + up * dir.xz ) ) ) ) * step( 0.0, dir.y );
+	return vec2( body, hull );
+}`;
+
+/** The textures run along x and down the surface: known, not worked out from neighbouring pixels, which goes wrong where they bunch up. */
+const FRAME = /* glsl */ `
+	tbn[ 0 ] = normalize( viewMatrix[ 0 ].xyz - normal * dot( normal, viewMatrix[ 0 ].xyz ) );
+	tbn[ 1 ] = cross( tbn[ 0 ], normal );`;
+
+/** One ripple layer: its slope here, and what is lost of it at this distance (times its weight squared). */
+const RIPPLE_HEAD = /* glsl */ `
+vec2 ripple( vec2 uv, float weight, inout float slack ) {
+	vec4 n = texture2D( normalMap, uv );
+	n.xy = n.xy * 2.0 - 1.0;
+	slack += weight * weight * max( 0.0, 0.5 * n.a - dot( n.xy, n.xy ) );
+	return n.xy;
+}`;
 
 const colorFragment = (reads: number, lip: boolean): string => /* glsl */ `
+	// Along the edge of a triangle these can come out beyond their ends.
+	float face = clamp( vFace, 0.0, 1.0 );
+	vec3 wall = vec3( clamp( vWall.xy, 0.0, 1.0 ), max( 0.0, vWall.z ) );
 	diffuseColor.rgb = vTint;
 	// Depth tint: light travels through the water along the view ray (Beer-Lambert), so shallow
 	// water and glancing looks show the sand through, deep water looking straight down is dark.
 	float ndv = max( 0.1, dot( normalize( vViewPosition ), normalize( vNormal ) ) );
 	float absorb = 1.0 - exp( -0.8 * max( 0.0, vDepth ) / ndv );
-	diffuseColor.rgb = mix( shallowColor, diffuseColor.rgb, max( absorb, min( 1.0, 2.0 * vFace ) ) );
+	diffuseColor.rgb = mix( shallowColor, diffuseColor.rgb, max( absorb, min( 1.0, 2.0 * face ) ) );
 	// Water drawn up the face leaves long vertical streaks.
 	float streak = ${reads > 2 ? 'texture2D( foamMap, vec2( vNormalMapUv.x * 1.7, vNormalMapUv.y * 0.16 + 0.03 * uTime ) ).r' : '0.5'};
-	diffuseColor.rgb = mix( diffuseColor.rgb, sssColor, 0.55 * vFace ) * ( 1.0 + 0.5 * ( streak - 0.5 ) * min( 1.0, 2.0 * vFace ) );
+	// A standing wave is dark low down, where metres of water lie behind it.
+	diffuseColor.rgb *= mix( 1.0, ( 0.42 + 0.5 * wall.y ) * ( 0.8 + 0.4 * streak ), wall.x );
+	${reads > 2 ? '// Wind patches and slicks, for the far water.\n	diffuseColor.rgb *= 0.82 + 0.36 * texture2D( foamMap, vNormalMapUv * vec2( 0.021, 0.047 ) ).r;' : ''}
 	// Foam: solid where it is fresh; as it thins out it opens into lace, then into scattered threads.
 	vec2 fuv = vNormalMapUv + 0.05 * vec2( streak, -streak );
 	vec4 fA = texture2D( foamMap, fuv * 0.62 + uTime * vec2( 0.004, 0.006 ) );
-	vec4 fB = texture2D( foamMap, fuv * 1.7 - uTime * vec2( 0.008, 0.005 ) );
+	vec4 fB = texture2D( foamMap, fuv * TURN_B * 1.7 - uTime * vec2( 0.008, 0.005 ) );
 	float web = 0.5 * fA.g + 0.3 * fB.b + 0.35 * fA.r;
-	float cover = clamp( max( vFoam, 0.62 * texture2D( patchMap, ( vPlan - uPatch.xy ) * uPatch.zw ).r ), 0.0, 1.0 );
-	float foamMask = smoothstep( 1.0 - cover, 1.32 - cover, 0.12 + 0.86 * web + 0.5 * cover * cover * cover ) * min( 1.0, 4.0 * cover );
+	// Tumbling water has no lace: it ends in clumps.
+	web = mix( web, 0.75 * fB.r + 0.45 * fA.r, vLump.y );
+	float cover = clamp( max( vFoam, 0.62 * texture2D( patchMap, ( vPos.xz - uPatch.xy ) * uPatch.zw ).r ), 0.0, 1.0 );
+	// By the board: shade under it, a line of froth along the rail, and the wake.
+	vec2 bd = onBoard( vPos.xz );
+	float aside = ${lip ? '99.0' : 'offBoard( bd )'};
+	float shade = 0.0;
+	if ( aside < 9.0 ) {
+		float going = uHull.w * uHullSize.w;
+		vec2 dark = inTheWay( vPos, uSunDir );
+		shade = max( 0.34 * max( 0.8 * dark.x, dark.y ), 0.6 * exp( - max( 0.0, aside ) / 0.09 ) ) * uHullSize.w;
+		float back = clamp( 0.75 - 0.6 * bd.x / uHullSize.x, 0.0, 1.0 );
+		float rail = going * back * exp( - max( 0.0, aside ) / ( 0.05 + 0.12 * back * going ) );
+		float wake = texture2D( wakeMap, vPos.xz / ${f(WAKE_SIZE)} ).r * ( 1.0 - smoothstep( 0.27, 0.38, length( vPos.xz - uBoard.xy ) / ${f(WAKE_SIZE)} ) );
+		cover = max( cover, max( 0.85 * rail, wake ) );
+		web = mix( web, 0.3 * fB.g + 0.45 * fB.b + 0.4 * fB.r, smoothstep( 0.0, 0.3, wake - vFoam ) );
+	}
+	float foamMask = smoothstep( 1.0 - cover, 1.32 - 0.17 * vLump.y - cover, 0.12 + 0.86 * web + 0.5 * cover * cover * cover ) * min( 1.0, 4.0 * cover );
 ${lip ? '	// The edge of the lip comes apart into strings and drops.\n	if ( vTear > 0.0 && 0.55 * fB.b + 0.35 * fA.g + 0.45 * fB.r < vTear ) discard;' : ''}
 	float mid_ = ${reads > 4 ? 'texture2D( foamMap, fuv * 4.3 ).r' : 'fB.g'};
 	float fine_ = ${reads > 4 ? 'texture2D( foamMap, fuv * 11.0 + 0.02 * uTime ).r' : 'fB.b'};
@@ -516,29 +646,56 @@ ${
 	heads += 0.05 * closeUp * bubbles;`
     : ''
 }
-	diffuseColor.rgb = mix( diffuseColor.rgb, foamColor * ( 0.36 + 0.95 * froth ), foamMask );
-	// Clear water: the sand shows through, strongly where it is shallow; foam and standing faces are opaque.
+	// Between the heads of the whitewater little light gets in, and it comes from the sky: grey-blue hollows.
+	float open_ = mix( 0.8, smoothstep( -0.6, 0.8, 0.7 * vLump.x + 2.6 * ( fB.r - 0.42 ) + 1.1 * ( fA.r - 0.42 ) ), min( 1.0, 2.0 * abs( vLump.x ) + vLump.y ) );
+	vec3 hollow = mix( vec3( 0.5, 0.59, 0.67 ), vec3( 1.0 ), open_ );
+	diffuseColor.rgb = mix( diffuseColor.rgb, foamColor * hollow * ( 0.4 + 0.8 * froth ), foamMask ) * ( 1.0 - shade );
+	// Clear water: the sand shows through, strongly where it is shallow; foam, standing faces and glancing looks are opaque.
 	float clear = 1.0 - exp( -0.35 * max( 0.0, vDepth ) / ndv );
-	diffuseColor.a = max( max( mix( 0.25, mix( 0.92, 1.0, smoothstep( 1.8, 3.4, vDepth ) ), clear ), foamMask ), min( 1.0, 4.0 * vFace ) );`;
+	float glance = pow( 1.0 - min( 1.0, ndv ), 5.0 );
+	diffuseColor.a = max( max( mix( 0.25, mix( 0.92, 1.0, smoothstep( 1.8, 3.4, vDepth ) ), clear ), max( foamMask, glance ) ), max( shade, min( 1.0, 4.0 * face ) ) );`;
 
-const glareFragment = (reads: number): string => /* glsl */ `
+const glareFragment = (): string => /* glsl */ `
+	vec3 viewDir = normalize( vViewPosition );
+	vec2 mirrored = vec2( 0.0 );
+	if ( aside < 9.0 ) mirrored = inTheWay( vPos, inverseTransformDirection( reflect( -viewDir, normalize( mix( nonPerturbedNormal, normal, 0.5 ) ) ), viewMatrix ) ) * exp( - 0.35 * max( 0.0, aside ) ) * uHullSize.w;
 	{
-		// Sun glare streak: the mirror direction near the sun, stretched vertically on screen the way a
-		// glitter path runs up the water towards the sun, and broken up by the ripple noise.
-		vec3 rv = reflect( -normalize( vViewPosition ), normal );
-		vec3 sd = normalize( uSunView );
-		float dh = rv.x - sd.x;
-		float dv = rv.y - sd.y;
-		float st = exp( -( dh * dh * 110.0 + dv * dv * 5.0 ) ) * step( 0.0, dot( rv, sd ) );
-		float sparkle = ${reads > 2 ? 'texture2D( foamMap, vNormalMapUv * 9.0 + uTime * vec2( 0.07, -0.04 ) ).r' : 'fB.r'};
-		totalEmissiveRadiance += uGlareColor * st * uGlare * ( 0.2 + 0.7 * sparkle ) * ( 1.0 - foamMask ) * ( 1.0 - 0.6 * vFace );
+		// Glitter: a ripple flashes where it is tilted just so that it mirrors the sun. The slope it needs is
+		// that of the half vector; the ripples give the slope it has, and whatever is too fine for these
+		// pixels widens the spot instead.
+		vec3 up = nonPerturbedNormal;
+		vec3 hv = normalize( viewDir + uSunView );
+		float lost = slack;
+		vec2 grain = ripple( ( vNormalMapUv + 0.03 * mapN.yx ) * vec2( 9.0, 17.0 ) + vec2( 0.13, -0.09 ) * uTime, 0.4, lost );
+		vec3 need = hv / max( 0.15, dot( hv, up ) ) - normal / max( 0.15, dot( normal, up ) );
+		need -= 0.4 * ( tbn[ 0 ] * grain.x + tbn[ 1 ] * grain.y );
+		float s2 = 0.001 + 1.6 * lost;
+		float fr = 0.02 + 0.98 * pow( 1.0 - max( 0.0, dot( viewDir, hv ) ), 5.0 );
+		// Most flashes are faint, a few blinding.
+		float flash = 0.12 + 5.5 * pow( clamp( fine_, 0.0, 1.0 ), 3.0 );
+		float spot = min( 20.0, 0.24 * fr * mix( flash, 1.0, min( 1.0, 12.0 * lost ) ) * exp( - dot( need, need ) / s2 ) / s2 );
+		totalEmissiveRadiance += uGlareColor * uGlare * spot * step( 0.0, dot( uSunView, up ) + 0.2 ) * ( 1.0 - foamMask ) * ( 1.0 - max( mirrored.x, mirrored.y ) );
 		// Foam scatters light all the way through: never black in the shade.
-		totalEmissiveRadiance += foamColor * uGlareColor * 0.34 * foamMask * ( 0.4 + 0.9 * froth );
-		// The sun behind the wave shines through the thin water near the crest.
-		totalEmissiveRadiance += sssColor * uGlareColor * ( 0.10 * vFace + 0.42 * vFace * vFace ) * ( 0.75 + 0.5 * streak ) * ( 1.0 - foamMask );
+		totalEmissiveRadiance += foamColor * hollow * uGlareColor * 0.2 * foamMask * ( 0.4 + 0.9 * froth ) * ( 1.0 - shade );
+		// The sun behind the wave shines through where the water is thin; red goes first on the way.
+		float behind = max( 0.0, dot( - viewDir, uSunView ) );
+		vec3 through = pow( clearColor, vec3( 0.35 + 1.1 * wall.z ) );
+		totalEmissiveRadiance += through * uGlareColor * wall.x * ( 0.16 + 0.75 * behind * behind ) * ( 0.7 + 0.6 * streak ) * ( 1.0 - foamMask ) * ( 1.0 - shade );
 	}`;
 
-const FROTH_BUMP = /* glsl */ `
+/** The water mirrors the sky at full strength, the rider and the board where they are in the way. */
+const MIRROR = /* glsl */ `
+	iblIrradiance *= 0.5;
+	radiance = mix( radiance, uRiderColor, 0.85 * mirrored.x );
+	radiance = mix( radiance, uHullColor, 0.85 * mirrored.y );
+	radiance *= 1.0 - 0.7 * foamMask;`;
+
+/** Haze takes the colour of the sky behind it, which is not the same all around when the sun is low. */
+const HAZE = /* glsl */ `
+	float sunSide = 0.5 + 0.5 * dot( normalize( inverseTransformDirection( - viewDir, viewMatrix ).xz ), normalize( uSunDir.xz + 1e-5 ) );
+	gl_FragColor.rgb = mix( gl_FragColor.rgb, mix( uHazeFar, uHazeSun, mix( 1.0, sunSide * sunSide, uHazeLow ) ), fogFactor );`;
+
+const frothBump = (reads: number): string => /* glsl */ `
 	{
 		// Froth is lumpy down to the hand: bump it with the broad part of its own brightness.
 		vec3 px = dFdx( vViewPosition );
@@ -546,8 +703,8 @@ const FROTH_BUMP = /* glsl */ `
 		vec3 r1 = cross( py, normal );
 		vec3 r2 = cross( normal, px );
 		float det = dot( px, r1 );
-		float bump = 0.4 * foamMask * clamp( 1.0 - length( vViewPosition ) / 60.0, 0.0, 1.0 );
-		normal = normalize( abs( det ) * normal - bump * sign( det ) * ( dFdx( heads ) * r1 + dFdy( heads ) * r2 ) );
+		float bump = ${reads > 2 ? '1.1' : '0.45'} * foamMask * clamp( 1.0 - length( vViewPosition ) / 60.0, 0.0, 1.0 );
+		normal = normalize( max( 1e-9, abs( det ) ) * normal - bump * sign( det ) * ( dFdx( heads ) * r1 + dFdy( heads ) * r2 ) );
 	}`;
 
 function dataTexture(w: number, h: number, channels: 1 | 2 | 4): THREE.DataTexture {
@@ -603,24 +760,36 @@ export class Sea {
     uSwellZ: { value: new THREE.Vector2(0, 1) },
     uTime: { value: 0 },
     uMid: { value: 0 },
+    /** Board: x, z and height of its bottom; heading as a vector, lean, and 0..1 how fast it goes; half length and width, middle. */
     uBoard: { value: new THREE.Vector3() },
+    uHull: { value: new THREE.Vector4(0, 1, 0, 0) },
+    uHullSize: { value: new THREE.Vector4(1.4, 0.4, 0.1, 0) },
+    uTrim: { value: new THREE.Vector2() },
+    uOutline: { value: new Float32Array(HULL_N) },
+    uHullColor: { value: new THREE.Color() },
+    uRiderColor: { value: new THREE.Color() },
+    wakeMap: { value: null as THREE.Texture | null },
     uDeep: { value: new THREE.Color() },
     uLit: { value: new THREE.Color() },
     shallowColor: { value: new THREE.Color() },
     foamColor: { value: new THREE.Color() },
-    sssColor: { value: new THREE.Color() },
+    clearColor: { value: new THREE.Color() },
     uSunView: { value: new THREE.Vector3(0, 1, 0) },
+    uSunDir: { value: new THREE.Vector3(0, 1, 0) },
     uGlareColor: { value: new THREE.Color(0xffffff) },
     uGlare: { value: 1 },
+    uHazeSun: { value: new THREE.Color() },
+    uHazeFar: { value: new THREE.Color() },
+    uHazeLow: { value: 0 },
   };
-  private readonly sunDir = new THREE.Vector3(0, 1, 0);
   private readonly col = newColumn();
   private spawnZ = -120;
   private breakZ = -30;
   private foamAcc = 0;
 
-  constructor(palette: WaterPalette, detail: Detail) {
+  constructor(palette: WaterPalette, detail: Detail, wake: THREE.Texture) {
     this.detail = detail;
+    this.uniforms.wakeMap.value = wake;
     this.rowMap = dataTexture(COLS, detail.rows, 2);
     for (let j = 0; j < detail.rows; j++) this.rows.push({ a: -1, oa: 0, b: -1, ob: 0, u: 0, far: 0 });
     const u = this.uniforms;
@@ -661,11 +830,14 @@ export class Sea {
     const d = this.detail;
     const material = new THREE.MeshStandardMaterial({
       transparent: true,
-      roughness: 0.24,
+      roughness: 0.1,
       metalness: 0,
       envMapIntensity: 1,
+      // The root of a lip lies in the crest: drawn just in front of it.
+      polygonOffset: lip,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -8,
       normalMap: ripple,
-      normalScale: new THREE.Vector2(0.3, 0.3),
     });
     material.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, this.uniforms);
@@ -675,10 +847,18 @@ export class Sea {
         .replace('#include <begin_vertex>', 'vec3 transformed = seaPos;');
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>${FRAGMENT_HEAD}`)
-        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>${glareFragment(d.foamReads)}`)
+        .replace('#include <normalmap_pars_fragment>', `#include <normalmap_pars_fragment>${RIPPLE_HEAD}`)
+        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>${glareFragment()}`)
         .replace('#include <color_fragment>', colorFragment(d.foamReads, lip))
-        .replace('#include <normal_fragment_maps>', `${THREE.ShaderChunk.normal_fragment_maps.replace('vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;', ripples(d.rippleLayers))}${FROTH_BUMP}`)
-        .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix( roughness, 0.95, foamMask );');
+        .replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>${FRAME}`)
+        .replace('#include <normal_fragment_maps>', `${THREE.ShaderChunk.normal_fragment_maps.replace('vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;', ripples(d.rippleLayers))}${frothBump(d.foamReads)}`)
+        .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = roughness;')
+        // Water reflects 2% head-on, half of what other stuff does.
+        .replace('#include <lights_physical_fragment>', 'roughnessFactor = mix( min( 0.55, sqrt( roughness * roughness + sqrt( 2.0 * slack ) ) ), 0.95, foamMask );\n#include <lights_physical_fragment>\nmaterial.specularColor = vec3( 0.02 );')
+        .replace('#include <lights_fragment_maps>', `#include <lights_fragment_maps>${MIRROR}`)
+        .replace('#include <fog_fragment>', THREE.ShaderChunk.fog_fragment.replace('gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );', HAZE))
+        // The glitter is the sun's reflection already.
+        .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.directSpecular = vec3( 0.0 );');
     };
     material.customProgramCacheKey = () => (lip ? 'lip' : 'sea');
     return material;
@@ -727,14 +907,44 @@ export class Sea {
 
   /** World-space sun direction and colour; low sun gives a longer, stronger streak. */
   setSun(dir: THREE.Vector3, color: THREE.Color, low: number): void {
-    this.sunDir.copy(dir);
+    this.uniforms.uSunDir.value.copy(dir);
     this.uniforms.uGlareColor.value.copy(color);
-    this.uniforms.uGlare.value = 0.5 + 1.3 * low;
+    this.uniforms.uGlare.value = 0.55 + 0.7 * low;
   }
 
-  /** Per frame: the glare is computed in view space. */
-  setCamera(camera: THREE.Camera): void {
-    this.uniforms.uSunView.value.copy(this.sunDir).transformDirection(camera.matrixWorldInverse);
+  /** The haze over the far water: the colour of the horizon towards a low sun and away from it. */
+  setHaze(sun: THREE.Color, far: THREE.Color, low: number): void {
+    this.uniforms.uHazeSun.value.copyLinearToSRGB(sun);
+    this.uniforms.uHazeFar.value.copyLinearToSRGB(far);
+    this.uniforms.uHazeLow.value = low;
+  }
+
+  /** Per frame: the glitter is computed in view space. Returns the sun's direction there. */
+  setCamera(camera: THREE.Camera): THREE.Vector3 {
+    return this.uniforms.uSunView.value.copy(this.uniforms.uSunDir.value).transformDirection(camera.matrixWorldInverse);
+  }
+
+  /** The sky the water mirrors. */
+  setSky(env: THREE.Texture): void {
+    for (const m of [this.mesh, this.lips]) (m.material as THREE.MeshStandardMaterial).envMap = env;
+  }
+
+  /** Size and colours of the board and its rider, for their reflection. */
+  setRider(b: { nose: number; tail: number }, halfWidth: (z: number) => number, board: string, suit: string): void {
+    const u = this.uniforms;
+    u.uHullSize.value.set((b.nose - b.tail) / 2 + 0.02, 0, (b.nose + b.tail) / 2, 1);
+    for (let i = 0; i < HULL_N; i++) u.uOutline.value[i] = halfWidth((b.nose + b.tail) / 2 + ((b.nose - b.tail) / 2) * Math.cos((Math.PI * i) / (HULL_N - 1))) + 0.02;
+    u.uHullColor.value.set(board).multiplyScalar(0.7);
+    u.uRiderColor.value.set(suit).multiplyScalar(0.7);
+  }
+
+  /** How the board lies as it is drawn; v is its speed through the water (m/s), `up` goes from 1 to 0 as it tumbles in a fall. */
+  setBoard(p: { x: number; y: number; z: number; heading: number; pitch: number; roll: number }, v: number, up: number): void {
+    const u = this.uniforms;
+    u.uBoard.value.set(p.x, p.z, p.y);
+    u.uHull.value.set(Math.sin(p.heading), Math.cos(p.heading), p.roll, smoothstep(0.4, 4, v));
+    u.uHullSize.value.w = up;
+    u.uTrim.value.set(Math.tan(p.pitch), Math.tan(p.roll));
   }
 
   setPalette(p: WaterPalette): void {
@@ -743,8 +953,10 @@ export class Sea {
     u.uDeep.value.set(p.deep);
     u.foamColor.value.set(p.foam).lerp(new THREE.Color(0xffffff), 0.5);
     u.shallowColor.value.set(p.sand).lerp(face, 0.4);
-    u.sssColor.value.copy(face).lerp(u.foamColor.value, 0.3).offsetHSL(-0.02, 0.22, 0);
-    u.uLit.value.copy(face).lerp(u.sssColor.value, 0.3);
+    u.uLit.value.copy(u.uDeep.value).lerp(face, 0.75);
+    // What a metre of this water lets through: its own colour, and a lot of it.
+    const c = face.clone().offsetHSL(-0.02, 0.17, 0);
+    u.clearColor.value.copy(c.multiplyScalar(0.92 / Math.max(1e-3, c.r, c.g, c.b)));
     (this.beach.material as THREE.MeshStandardMaterial).color.set(p.sand);
     (this.floor.material as THREE.MeshStandardMaterial).color.set(p.sand);
   }
@@ -911,7 +1123,6 @@ export class Sea {
     const mid = 2 * this.detail.fine * Math.round(x / (2 * this.detail.fine));
     u.uTime.value = t;
     u.uMid.value = mid;
-    u.uBoard.value.set(x, z, 0);
     u.uWaves.value = waves.length;
     CHOP.forEach((o, i) => (u.uChop.value[i].w = (o.ph - o.w * t) % (2 * Math.PI)));
     const s = secondSwell(t);

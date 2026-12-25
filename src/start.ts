@@ -4,7 +4,7 @@ import { BOARDS, PADDLES, type BoardSpec, type PaddleSpec } from './looks';
 import type { SurferPalette } from './palette';
 import { describeSpot, spotLabel, type Roster } from './roster';
 import { loadPlayerName, savePlayerName } from './scores';
-import { paintDeck } from './surfer';
+import { Hull } from './hull';
 import { t } from './i18n';
 
 const TILE = 96;
@@ -281,62 +281,15 @@ export class StartScreen {
   }
 }
 
-/** Top-down board thumbnail: the deck design clipped to the outline (nose up), rails and fins. */
+/** Board thumbnail: the deck, and behind it the bottom with its fins; all three boards to the same scale. */
 function drawBoard(ctx: CanvasRenderingContext2D, spec: BoardSpec, p: SurferPalette): void {
   const W = ctx.canvas.width;
   const H = ctx.canvas.height;
-  const L = H * 0.88;
-  const top = (H - L) / 2;
-  const cx = W / 2;
-  const hw = (spec.halfW / 0.42) * W * 0.17;
-  const tailW = spec.tailShape === 'pin' ? 0.12 : spec.tailShape === 'squash' ? 0.55 : 0.4;
-  const noseW = 0.95 - 0.75 * spec.pointy;
-  const path = (dx: number, dy: number, grow: number) => {
-    const h = hw + grow;
-    const t = top + dy;
-    const bottom = top + L + dy;
-    const mid = top + L * 0.5 + dy;
-    ctx.beginPath();
-    ctx.moveTo(cx + dx, t);
-    ctx.bezierCurveTo(cx + dx + h * noseW, t, cx + dx + h, t + L * 0.28, cx + dx + h, mid);
-    ctx.bezierCurveTo(cx + dx + h, bottom - L * 0.22, cx + dx + h * tailW * 1.25, bottom, cx + dx + h * tailW, bottom);
-    ctx.lineTo(cx + dx - h * tailW, bottom);
-    ctx.bezierCurveTo(cx + dx - h * tailW * 1.25, bottom, cx + dx - h, bottom - L * 0.22, cx + dx - h, mid);
-    ctx.bezierCurveTo(cx + dx - h, t + L * 0.28, cx + dx - h * noseW, t, cx + dx, t);
-    ctx.closePath();
-  };
+  const scale = (0.92 * H) / Math.max(...BOARDS.map((b) => b.nose - b.tail));
+  const hull = new Hull(spec);
   ctx.clearRect(0, 0, W, H);
-  path(4, 6, 0);
-  ctx.fillStyle = 'rgba(0,0,0,0.35)';
-  ctx.fill();
-  const deck = document.createElement('canvas');
-  deck.width = 128;
-  deck.height = 512;
-  paintDeck(deck.getContext('2d')!, p, spec.deck);
-  ctx.save();
-  path(0, 0, 0);
-  ctx.clip();
-  ctx.drawImage(deck, cx - hw, top, hw * 2, L);
-  ctx.restore();
-  path(0, 0, 0);
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = 'rgba(255,255,255,0.75)';
-  ctx.stroke();
-  // Fins peek out past the tail so the single fin / thruster difference reads at a glance.
-  ctx.fillStyle = '#20242a';
-  const finY = top + L * 0.86;
-  const fins = spec.fins === 3 ? [-0.55, 0, 0.55] : [0];
-  for (const f of fins) {
-    const x = cx + f * hw * 0.9;
-    const s = f === 0 ? 1 : 0.7;
-    ctx.beginPath();
-    ctx.moveTo(x - 4 * s, finY - 2 * s);
-    ctx.lineTo(x + 4 * s, finY - 2 * s);
-    ctx.lineTo(x + 2 * s, finY + 16 * s);
-    ctx.lineTo(x - 2 * s, finY + 16 * s);
-    ctx.closePath();
-    ctx.fill();
-  }
+  hull.draw(ctx, p, W * 0.61, H / 2, scale, true);
+  hull.draw(ctx, p, W * 0.4, H / 2, scale);
 }
 
 /** Paddle thumbnail: grip on top, shaft, blade at the bottom, in the surfer's paddle colours. */

@@ -62,6 +62,7 @@ export class SettingsPanel {
         <label>${t('Quality')} <select id="st-quality"><option value="">${t('Auto: picked for this device')}</option><option value="low">${t('Low: old phones, no graphics card')}</option><option value="medium">${t('Medium: phones and laptops')}</option><option value="high">${t('High: a graphics card')}</option><option value="ultra">${t('Ultra: a fast graphics card')}</option></select></label>
         <p class="small">${t('Changes how the water looks, never how it behaves.')}</p>
         <p class="small" id="st-quality-note"></p>
+        <label><input id="st-grain" type="checkbox" /> ${t('Film grain')}</label>
       </section>
       <section>
         <h3>${t('Colours')}</h3>
@@ -110,6 +111,9 @@ export class SettingsPanel {
     this.q('#st-close').onclick = () => this.toggle(false);
     const hints = this.q<HTMLInputElement>('#st-hints');
     hints.onchange = () => this.game.setHint(hints.checked);
+    const grain = this.q<HTMLInputElement>('#st-grain');
+    grain.checked = this.game.film.on;
+    grain.onchange = () => this.game.film.setGrain(grain.checked);
     const qsel = this.q<HTMLSelectElement>('#st-quality');
     qsel.value = isSaved() ? this.game.quality : '';
     this.q('#st-quality-note').textContent = isSaved()

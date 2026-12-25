@@ -5,6 +5,7 @@ import { SkyDome } from './sky';
 import { Wake } from './wake';
 import { Spray } from './spray';
 import { SurferRig } from './surfer';
+import { Film, onFilm } from './film';
 import { lookKey } from './looks';
 import { STEP, crestAt, newColumn, peelLabel, peelSpeed, seaHeightAt, waveColumn } from './wave';
 import { Sim, WIPEOUTS, wrap, type EndReason, type Ride, type SimEvent } from './sim';
@@ -54,6 +55,10 @@ export interface Gauges {
 type Pose = Pick<Board, 'x' | 'z' | 'y' | 'heading' | 'pitch' | 'roll' | 'lean'>;
 const poseOf = (b: Pose): Pose => ({ x: b.x, z: b.z, y: b.y, heading: b.heading, pitch: b.pitch, roll: b.roll, lean: b.lean });
 
+/** Extra height (m) of the board as drawn, against the chop. */
+const FREEBOARD = 0.03;
+const _v = new THREE.Vector3();
+
 export class Game {
   readonly scene = new THREE.Scene();
   readonly camera: THREE.PerspectiveCamera;
@@ -63,11 +68,14 @@ export class Game {
   readonly sea: Sea;
   private spray: Spray;
   rig: SurferRig;
+  readonly film = new Film();
   private rigKey: string;
   private hemi: THREE.HemisphereLight;
   private sun: THREE.DirectionalLight;
   private skyDome: SkyDome;
   private wake = new Wake();
+  /** Half strokes of the paddle so far. */
+  private beat = -1;
   private hintGroup = new THREE.Group();
   private peakMarker: THREE.Group;
   private hintMat: THREE.MeshBasicMaterial;
@@ -139,9 +147,8 @@ export class Game {
     this.sun = new THREE.DirectionalLight(0xfff2dd, 1.7);
     this.scene.add(this.sun);
     this.skyDome = new SkyDome(this.renderer, detail.skySize);
-    this.scene.add(this.wake.group);
 
-    this.sea = new Sea(spot.water, detail);
+    this.sea = new Sea(spot.water, detail, this.wake.texture);
     this.scene.add(this.sea.mesh, this.sea.lips, this.sea.floor, this.sea.beach);
     this.spray = new Spray(spot.water, detail);
     this.scene.add(this.spray.group);
@@ -150,9 +157,10 @@ export class Game {
     this.before = this.pose;
     this.spray.setConditions(this.conditions);
 
-    this.rig = new SurferRig(surfer.palette, surfer.look);
+    this.rig = new SurferRig(surfer.palette, surfer.look, DETAIL[this.quality]);
     this.rigKey = lookKey(surfer.look);
     this.scene.add(this.rig.group);
+    this.sea.setRider(this.rig.boardSpec, (z) => this.rig.hull.halfWidth(z), surfer.palette.board, surfer.palette.wetsuit);
 
     // Peak hint: two flat blue arrows above the peak, pointing along the crest to either pocket.
     const arrow = new THREE.Shape();
@@ -190,6 +198,7 @@ export class Game {
 
     this.applySpot(spot);
     this.resize();
+    onFilm(this.scene);
     // Builds every shader now, those of things still hidden too, not when the first wave breaks.
     this.renderer.compile(this.scene, this.camera);
     window.addEventListener('resize', () => this.resize());
@@ -228,7 +237,6 @@ export class Game {
     }
     this.sea.setPalette(spot.water);
     this.spray.setPalette(spot.water);
-    this.wake.setPalette(spot.water);
     this.applyLight();
     if (moved && this.phase !== 'start') {
       // Another beach is another run.
@@ -240,15 +248,17 @@ export class Game {
   /** Sky, sun and ambient for the current spot at the session's time of day. */
   private applyLight(): void {
     const hour = this.conditions.hour;
-    this.skyDome.apply(this.spot.water, this.scene, this.sun, hour);
+    this.sea.setSky(this.skyDome.apply(this.spot.water, this.scene, this.sun, hour));
     const low = sunLow(hour);
     const up = Math.sin(THREE.MathUtils.degToRad(sunElevation(hour)));
     const sky = new THREE.Color(this.spot.water.sky);
-    this.hemi.color.set(sky).lerp(new THREE.Color(0xffffff), 0.5).lerp(new THREE.Color(0xf0b890), 0.35 * low);
+    this.hemi.color.set(sky).lerp(new THREE.Color(0xffffff), 0.5 - 0.3 * low);
     this.hemi.groundColor.set(this.spot.water.deep).multiplyScalar(0.7);
     this.hemi.intensity = 0.5 + 0.2 * up;
     this.renderer.toneMappingExposure = 1.05 * (0.9 + 0.15 * up);
     this.sea.setSun(this.skyDome.sunDir, sunColor(hour), low);
+    this.sea.setHaze(this.skyDome.horizon, this.skyDome.far, low);
+    this.film.setSun(sunColor(hour), low);
   }
 
   applySurfer(surfer: Surfer): void {
@@ -258,14 +268,16 @@ export class Game {
       const old = this.rig;
       this.scene.remove(old.group);
       old.dispose();
-      this.rig = new SurferRig(surfer.palette, surfer.look);
+      this.rig = new SurferRig(surfer.palette, surfer.look, DETAIL[this.quality]);
       this.rig.group.position.copy(old.group.position);
       this.rig.group.quaternion.copy(old.group.quaternion);
+      onFilm(this.rig.group);
       this.scene.add(this.rig.group);
       this.rigKey = key;
     } else {
       this.rig.setPalette(surfer.palette);
     }
+    this.sea.setRider(this.rig.boardSpec, (z) => this.rig.hull.halfWidth(z), surfer.palette.board, surfer.palette.wetsuit);
   }
 
   start(): void {
@@ -330,7 +342,7 @@ export class Game {
     else if (this.phase === 'ended') this.updateEnded();
 
     const speed = this.phase === 'start' ? 0 : sim.board.V;
-    this.wake.update(this.t, p.x, p.z, p.heading, speed, waves);
+    this.stirWater(speed, dt);
     this.sea.update(waves, this.t, p.x, p.z, dt, {
       x: this.conditions.current + 0.04 * this.conditions.windX,
       z: 0.04 * this.conditions.windZ,
@@ -341,8 +353,9 @@ export class Game {
     this.placeRig(dt);
     this.updateHints();
     this.updateCamera(dt);
-    this.sea.setCamera(this.camera);
+    this.spray.setSun(this.sea.setCamera(this.camera), sunColor(this.conditions.hour));
     this.lens.update(dt);
+    this.film.update(this.renderer, this.camera, this.skyDome.sunDir, dt);
     this.renderer.render(this.scene, this.camera);
     this.lens.draw();
     input.endFrame();
@@ -462,12 +475,36 @@ export class Game {
 
   // ---------------------------------------------------------------- presentation
 
+  /** Froth, spray and paddle splashes around the board. */
+  private stirWater(speed: number, dt: number): void {
+    const p = this.pose;
+    const { boardSpec: hull } = this.rig;
+    const fx = Math.sin(p.heading);
+    const fz = Math.cos(p.heading);
+    const fallen = this.phase === 'ended' && this.end && WIPEOUTS.includes(this.end.reason) ? Math.min(1, Math.max(0, this.t - this.end.t) / 0.6) : 0;
+    this.sea.setBoard({ ...p, y: p.y + FREEBOARD }, speed, 1 - fallen);
+    this.wake.update(dt, p.x + fx * hull.tail, p.z + fz * hull.tail, 1.3 * hull.halfW, speed);
+    const { board: b } = this.sim;
+    // The rail that is dug in, over against the slope of the water, throws the most.
+    const across = Math.atan(b.water.gx * fz - b.water.gz * fx);
+    this.spray.board(p, this.rig.hull, speed, THREE.MathUtils.clamp(1.6 * (p.roll + across) + 0.8 * p.lean, -1, 1), dt);
+    const beat = Math.floor(b.phase / Math.PI);
+    const pulling = b.blade !== 'none' && b.blade !== 'brake' && this.phase !== 'start';
+    if (pulling && beat !== this.beat) {
+      const tip = this.rig.blade(_v);
+      const y = seaHeightAt(this.sim.waves.waves, tip.x, tip.z, this.t);
+      this.spray.splash(tip.x, y, tip.z, 0.8);
+      this.wake.stir(tip.x, tip.z, 0.38, 0.75);
+    }
+    this.beat = pulling ? beat : -1;
+  }
+
   private placeRig(dt: number): void {
     const { board: b, ride } = this.sim;
     const p = this.pose;
     const g = this.rig.group;
     // A finger's width of extra freeboard keeps the drawn chop off the deck.
-    g.position.set(p.x, p.y + 0.03, p.z);
+    g.position.set(p.x, p.y + FREEBOARD, p.z);
     g.rotation.set(0, 0, 0);
     g.rotateY(p.heading);
     g.rotateX(-p.pitch);

@@ -34,7 +34,7 @@ export interface Conditions {
   /** Where in the tidal cycle the session starts (radians). */
   tidePhase: number;
   swell2: SecondSwell | null;
-  /** Local time of day the session starts (hours, 7 to 19). */
+  /** Local time of day the session starts (hours). */
   hour: number;
 }
 
@@ -96,7 +96,9 @@ export function rollConditions(preset: Preset = 'random'): Conditions {
           period: rand(5, 7),
         }
       : null;
-  const hour = rand(7, 19);
+  // Golden hour, the first or the last of the light: the sun is 8 to 14 degrees up.
+  const u = random();
+  const hour = u < 0.5 ? 6.25 + 0.9 * u : 18.3 + 0.9 * (u - 0.5);
   const c: Conditions = { angle, current, windX, windZ, tidePhase: rand(0, 2 * Math.PI), swell2, hour };
   applyPreset(c, preset);
   return c;

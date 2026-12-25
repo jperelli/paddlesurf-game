@@ -48,7 +48,9 @@ The water is drawn from a small table with the state of the waves; the graphics 
 
 ## Look
 
-The colours and the player are taken from Julian's reference photo and baked in: olive-green wave face, grey-blue deep water, a paddler in a black full wetsuit crouched side-on to the wave, and a red SUP with an orange striped nose and a yellow-green tail. Nothing has to be loaded at runtime; `src/palette.ts` holds the sampled colours and `src/surfer.ts` builds the board deck and the paddler from them. The paddler's body is a skinned mesh baked from the MakeHuman base mesh (CC0) into `src/body-data.ts` by `tools/bake-body.py`.
+The colours and the player are taken from Julian's reference photo and baked in: olive-green wave face, grey-blue deep water, a paddler in a black full wetsuit crouched side-on to the wave, and a red SUP with an orange striped nose and a yellow-green tail. `src/palette.ts` holds the sampled colours and `src/hull.ts` and `src/surfer.ts` build the board and the paddler from them. The paddler is a skinned mesh in real proportions (`src/body-data.ts`) with ready-made textures for the wetsuit, skin and hair (`public/body`, 250 KB, loaded with the game), all baked from MakeHuman (CC0) by `tools/bake-body.py`; `docs/body.md` has the measurements and sources.
+
+It is always golden hour: a session is early in the morning or late in the afternoon, with the sun low over the sea. Every picture is treated like film (`src/film.ts`): grain, darker corners and a warm veil towards the sun. Grain can be switched off in Settings > Graphics.
 
 ## Conditions
 
@@ -73,12 +75,15 @@ The start screen (`src/start.ts`) picks the surfer (the face photos in `public/f
 - `src/sim.ts`: the game without its pictures: waves, board, what counts as a ride and how it ends
 - `src/wave.ts`, `src/bed.ts`: wave model, its cross-section and lip, the water a board feels, sets; the sea floor of a spot
 - `src/board.ts`: the board and its rider: floating, planing, turning, paddling, balance
-- `src/conditions.ts`: swell angle, current and wind for the session
+- `src/conditions.ts`: swell angle, current, wind and time of day for the session
 - `src/sea.ts`, `src/foam.ts`, `src/wake.ts`: the drawn sea and its shaders, drifting foam, the board's wake
-- `src/spray.ts`: spray off the lip and the whitewater, wind-blown spindrift
+- `src/spray.ts`: spray off the lip, the whitewater, the board and the paddle, wind-blown spindrift
 - `src/quality.ts`, `src/adaptive.ts`: levels of detail, and keeping the frame rate up
-- `src/surfer.ts`: paddler rig (photo-based board deck, crouched riding pose, paddle)
+- `src/hull.ts`: the boards, built from outlines, rocker and fins of real ones (`docs/boards.md`), and their paint
+- `src/surfer.ts`: paddler rig (paddling and riding poses, paddle)
 - `src/body.ts`, `src/body-data.ts`: the skinned body, its wetsuit, skin and hair materials
+- `src/body-paint.ts`: colours the baked textures for one surfer: suit, skin, eyes, brows, beard, photo face
+- `src/sky.ts`, `src/film.ts`: sky, sun and clouds; film grain, vignette and the veil of light around the sun
 - `src/game.ts`: the four phases, controls, camera, readings for the instruments
 - `src/hud.ts`, `src/settings.ts`: UI; `src/scores.ts`: leaderboard client; `server/index.mjs`: static files + `/api/scores` on SQLite
 - `src/palette.ts`, `src/roster.ts`, `src/looks.ts`: colours, the surfer/spot roster and the face/body/board/paddle options

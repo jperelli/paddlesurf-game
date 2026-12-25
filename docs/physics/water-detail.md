@@ -22,7 +22,7 @@ Method: `sea.ts`, `spray.ts` and `wake.ts` bundled for Node 22 and run on their 
 | of which all `waveColumn` calls | 0.14–0.18 | 0.21–0.33 | 0.07–0.12 | 0.12–0.18 |
 | of which foam field step + deposit | 0.12–0.13 | 0.17–0.18 | 0.11–0.14 | 0.17–0.18 |
 | `Spray.update` (770–890 live particles on High at Chicama) | 0.02 | 0.08–0.09 | 0.01 | 0.03–0.04 |
-| `Wake.update` | 0.05–0.07 | 0.08–0.10 | 0.04–0.07 | 0.08–0.09 |
+| `Wake.update` (the ribbons it had then) | 0.05–0.07 | 0.08–0.10 | 0.04–0.07 | 0.08–0.09 |
 
 Cost is linear in vertices, 0.3–0.4 µs each [C]. Trial grids: 110 × 96 costs 2.8 / 3.5 ms, 256 × 260 costs 16.2 / 20.7 ms [M]. A phone three times slower than this machine would spend about 18 ms on today's Low mesh [C, the factor is only an example].
 
@@ -66,9 +66,9 @@ Cost is linear in vertices, 0.3–0.4 µs each [C]. Trial grids: 110 × 96 costs
 | **Refraction, seabed** | Depth-checked refraction with absorption (water-world) [S] | Blended transparency, depth tint | Keep. A refraction pass draws the scene again. Ultra only, later | Opaque beyond 40 m |
 | **Reflection** | Half-resolution blurred (water-world) [S] | Baked sky environment | Keep. A steep face mostly reflects sky | Same, smaller map |
 | **Caustics** | Light splatted through wave slopes (water-world) [S] | None | Two scrolling textures on the seabed where depth < 1.5 m. High and Ultra | None |
-| **Wake** | Simulated ripples (iWave) in [clean-room-fft-ocean](https://github.com/booherbg/clean-room-fft-ocean) [S] | 56 points in the mesh, 3 ribbons | Ribbons only. Remove the wake from the mesh; bump it in the shader near the board | 1 ribbon |
+| **Wake** | Simulated ripples (iWave) in [clean-room-fft-ocean](https://github.com/booherbg/clean-room-fft-ocean) [S] | Froth map of 128 × 128 cells (R8, 25.6 m around the board), faded at 30 Hz on the CPU; the sea shader turns it into foam near the board | Done | Same |
 | **Lens drops** | – | 2D canvas, cleared each frame, up to 2× pixel ratio | Cap at 1×, clear only when drops exist | Off |
-| **Shadows** | – | None | Soft dark ellipse under the board, computed in the water shader. Real map only on Ultra | Same ellipse |
+| **Shadows** | – | Board and rider as simple shapes in the way of the sun and of the mirrored ray, computed in the water shader: shadow and reflection | A real map only on Ultra, if at all | Same |
 
 **Can a phone carry this?** water-world's author reports 95 fps uncapped in a breaking-wave scene on a OnePlus Nord 4, with 190,000 vertices, 0.6 resolution and 2× MSAA, and 4.95 ms a frame on an RTX 3060 [S, author's own figures]. That is more vertices than any tier here. For phones, resolution matters more than vertex count.
 
@@ -149,11 +149,11 @@ Not now. Three.js states that `WebGPURenderer` [does not support `onBeforeCompil
 | Vertices | 15,360 | 42,800 | 10,560 | 23,400 | 42,800 | 91,800 |
 | Pixel ratio, max / min | 1.25 | 2 | 1.0 / 0.7 | 1.5 / 0.85 | 2 / 1 | 2 / 1.25 |
 | Antialias | no | yes | no | yes | yes | yes |
-| Ripple layers | 1 | 3 | 1 | 2 | 3 | 4 |
+| Ripple layers (plus one read for the glitter, and one for the ribs on a face from 3 up) | 1 | 3 | 1 | 2 | 3 | 4 |
 | Foam reads per pixel | 6 | 6 | 2 | 4 | 6 | 8 |
 | Foam texture | 256 | 512 | 256 | 512 | 512 | 1024 |
 | Lump octaves | 2 | 2 | 1 | 2 | 2 | 3 |
-| Drops / mist / puffs | 1200/1040/880 | 3000/2600/2200 | 600/400/500 | 1500/1300/1100 | 3000/2600/2200 | 9000/8000/5000 |
+| Drops / mist / puffs | 1200/1040/880 | 3000/2600/2200 | 900/600/750 | 2400/2000/1700 | 4800/3900/3300 | 12000/11000/9000 |
 | Lens drops | 36 | 36 | 0 | 16 | 36 | 36 |
 | Shadow | none | none | ellipse | ellipse | ellipse | 1024 map |
 | Rider triangles | 24,870 | 24,870 | about 9,000 | 24,870 | 24,870 | 24,870 |
@@ -197,7 +197,7 @@ seed, spot, conditions, inputs
   view/  RenderState = interpolate(previous, current, alpha)
         │
         ├─ surface  (column texture, mesh)
-        ├─ foam field, spray, wake ribbons, lens   (own random generator, own clock)
+        ├─ foam field, spray, wake map, lens      (own random generator, own clock)
         └─ camera, rider, HUD
 ```
 

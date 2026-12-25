@@ -1,4 +1,4 @@
-// How much detail the water is drawn with. A tier sets the grid, the foam and ripple layers, the spray
+// How much detail the water and the rider are drawn with. A tier sets the grid, the foam and ripple layers, the spray
 // and the pixels; the simulation never reads any of it, so a wave rides the same on every machine.
 // Picked from ?q=, then the saved choice, else by device. See docs/physics/water-detail.md.
 
@@ -14,7 +14,7 @@ export interface Detail {
   pixelRatio: number;
   minPixelRatio: number;
   antialias: boolean;
-  /** Texture reads per pixel, for the ripples and for the foam. */
+  /** Layers of ripples (one more read for the glitter, and one for the ribs on a face from 3 up), and texture reads for the foam. */
   rippleLayers: 1 | 2 | 3 | 4;
   foamReads: 2 | 4 | 6 | 8;
   foamSize: number;
@@ -25,13 +25,16 @@ export interface Detail {
   puffs: number;
   lensDrops: number;
   skySize: number;
+  /** Size of the rider's textures (1 is full), and whether the folds of the suit catch the light. */
+  riderSize: number;
+  folds: boolean;
 }
 
 export const DETAIL: Record<Quality, Detail> = {
-  low: { fine: 1.1, growth: 0.05, rows: 96, pixelRatio: 1, minPixelRatio: 0.6, antialias: false, rippleLayers: 1, foamReads: 2, foamSize: 256, lumpOctaves: 1, drops: 600, mist: 400, puffs: 500, lensDrops: 0, skySize: 256 },
-  medium: { fine: 0.65, growth: 0.035, rows: 150, pixelRatio: 1.5, minPixelRatio: 0.7, antialias: true, rippleLayers: 2, foamReads: 4, foamSize: 512, lumpOctaves: 2, drops: 1500, mist: 1300, puffs: 1100, lensDrops: 16, skySize: 512 },
-  high: { fine: 0.42, growth: 0.026, rows: 200, pixelRatio: 2, minPixelRatio: 0.65, antialias: true, rippleLayers: 3, foamReads: 6, foamSize: 512, lumpOctaves: 2, drops: 3000, mist: 2600, puffs: 2200, lensDrops: 36, skySize: 512 },
-  ultra: { fine: 0.25, growth: 0.02, rows: 300, pixelRatio: 2, minPixelRatio: 0.8, antialias: true, rippleLayers: 4, foamReads: 8, foamSize: 1024, lumpOctaves: 3, drops: 9000, mist: 8000, puffs: 5000, lensDrops: 36, skySize: 1024 },
+  low: { fine: 1.1, growth: 0.05, rows: 96, pixelRatio: 1, minPixelRatio: 0.6, antialias: false, rippleLayers: 1, foamReads: 2, foamSize: 256, lumpOctaves: 1, drops: 900, mist: 600, puffs: 750, lensDrops: 0, skySize: 256, riderSize: 0.5, folds: false },
+  medium: { fine: 0.65, growth: 0.035, rows: 150, pixelRatio: 1.5, minPixelRatio: 0.7, antialias: true, rippleLayers: 2, foamReads: 4, foamSize: 512, lumpOctaves: 2, drops: 2400, mist: 2000, puffs: 1700, lensDrops: 16, skySize: 512, riderSize: 1, folds: true },
+  high: { fine: 0.42, growth: 0.026, rows: 200, pixelRatio: 2, minPixelRatio: 0.65, antialias: true, rippleLayers: 3, foamReads: 6, foamSize: 512, lumpOctaves: 2, drops: 4800, mist: 3900, puffs: 3300, lensDrops: 36, skySize: 512, riderSize: 1, folds: true },
+  ultra: { fine: 0.25, growth: 0.02, rows: 300, pixelRatio: 2, minPixelRatio: 0.8, antialias: true, rippleLayers: 4, foamReads: 8, foamSize: 1024, lumpOctaves: 3, drops: 12000, mist: 11000, puffs: 9000, lensDrops: 36, skySize: 1024, riderSize: 1, folds: true },
 };
 
 const FOUND = 'paddlesurf.quality.found';

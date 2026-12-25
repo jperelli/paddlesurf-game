@@ -1,190 +1,118 @@
 import * as THREE from 'three';
-import type { WaterPalette } from './palette';
-import { newWater, sampleWater, type Wave } from './wave';
 
-export interface WakePoint {
-  x: number;
-  z: number;
-  t: number;
-  /** Heading (unit) of the board when the point was laid down. */
-  hx: number;
-  hz: number;
-  speed: number;
-}
+/** Side (m) of the square of water around the board that remembers its wake, and cells along it. */
+export const WAKE_SIZE = 25.6;
+const N = 128;
+const CELL = WAKE_SIZE / N;
+/** Seconds for the froth to thin out to a third. */
+const LIFE = 1.7;
+/** Seconds between two steps of the fading. */
+const STEP = 1 / 30;
 
-const MAX = 56;
-export const WAKE_LIFE = 3.2;
-const SPACING = 0.45;
-const KELVIN = Math.tan(THREE.MathUtils.degToRad(19.47));
-const LIFT = 0.07;
+const wrap = (i: number) => ((i % N) + N) % N;
 
-const VERT = /* glsl */ `
-attribute float aAlpha;
-attribute vec2 aUv;
-varying float vA;
-varying vec2 vUv2;
-void main() {
-  vA = aAlpha;
-  vUv2 = aUv;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
-}`;
-
-const FRAG = /* glsl */ `
-uniform vec3 color;
-uniform float uTime;
-varying float vA;
-varying vec2 vUv2;
-void main() {
-  float edge = smoothstep( 0.0, 0.7, 1.0 - abs( vUv2.x * 2.0 - 1.0 ) );
-  float n = 0.72 + 0.28 * sin( vUv2.y * 2.3 + vUv2.x * 9.0 + uTime * 3.0 ) * sin( vUv2.y * 0.7 - uTime * 1.7 );
-  gl_FragColor = vec4( color, vA * edge * n );
-}`;
-
-/** A fading two-sided strip built from a polyline of (left, right) pairs. */
-class Ribbon {
-  readonly mesh: THREE.Mesh;
-  readonly material: THREE.ShaderMaterial;
-  private pos = new Float32Array(MAX * 2 * 3);
-  private alpha = new Float32Array(MAX * 2);
-  private uv = new Float32Array(MAX * 2 * 2);
-  private geometry = new THREE.BufferGeometry();
-
-  constructor(opacity: number) {
-    const idx: number[] = [];
-    for (let i = 0; i < MAX - 1; i++) {
-      const a = i * 2;
-      idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
-    }
-    this.geometry.setIndex(idx);
-    this.geometry.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
-    this.geometry.setAttribute('aAlpha', new THREE.BufferAttribute(this.alpha, 1));
-    this.geometry.setAttribute('aUv', new THREE.BufferAttribute(this.uv, 2));
-    this.material = new THREE.ShaderMaterial({
-      uniforms: { color: { value: new THREE.Color(0xffffff) }, uTime: { value: 0 } },
-      vertexShader: VERT,
-      fragmentShader: FRAG,
-      transparent: true,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-      side: THREE.DoubleSide,
-    });
-    this.material.uniforms.color.value.multiplyScalar(opacity);
-    this.mesh = new THREE.Mesh(this.geometry, this.material);
-    this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = 2;
-  }
-
-  set(i: number, l: THREE.Vector3, r: THREE.Vector3, a: number): void {
-    const k = i * 6;
-    this.pos[k] = l.x;
-    this.pos[k + 1] = l.y;
-    this.pos[k + 2] = l.z;
-    this.pos[k + 3] = r.x;
-    this.pos[k + 4] = r.y;
-    this.pos[k + 5] = r.z;
-    this.alpha[i * 2] = a;
-    this.alpha[i * 2 + 1] = a;
-    this.uv[i * 4] = 0;
-    this.uv[i * 4 + 1] = i;
-    this.uv[i * 4 + 2] = 1;
-    this.uv[i * 4 + 3] = i;
-  }
-
-  finish(count: number, t: number): void {
-    this.geometry.setDrawRange(0, Math.max(0, count - 1) * 6);
-    this.geometry.attributes.position.needsUpdate = true;
-    this.geometry.attributes.aAlpha.needsUpdate = true;
-    this.geometry.attributes.aUv.needsUpdate = true;
-    this.material.uniforms.uTime.value = t;
-    this.mesh.visible = count > 1;
-  }
-}
-
-const _l = new THREE.Vector3();
-const _r = new THREE.Vector3();
-const _p = newWater();
-
-/** Foam trail plus the two diverging Kelvin-wake arms behind a moving board. */
+/**
+ * Froth stirred up by the board, as a map of the water around it that the sea shader turns into foam.
+ * Every spot of water has its fixed cell; the map repeats, and cells are wiped as the board brings new water into reach.
+ */
 export class Wake {
-  readonly group = new THREE.Group();
-  readonly points: WakePoint[] = [];
-  private foam = new Ribbon(1);
-  private arms: [Ribbon, Ribbon] = [new Ribbon(0.9), new Ribbon(0.9)];
+  readonly texture: THREE.DataTexture;
+  private readonly bytes = new Uint8Array(N * N);
+  private a = new Float32Array(N * N);
+  private b = new Float32Array(N * N);
   private lastX = Number.NaN;
   private lastZ = Number.NaN;
-  private colorFoam = new THREE.Color();
+  /** First column and row in reach. */
+  private i0 = 0;
+  private j0 = 0;
+  private acc = 0;
 
   constructor() {
-    this.group.add(this.foam.mesh, this.arms[0].mesh, this.arms[1].mesh);
-  }
-
-  setPalette(p: WaterPalette): void {
-    this.colorFoam.set(p.foam);
-    this.foam.material.uniforms.color.value.copy(this.colorFoam);
-    const crest = this.colorFoam.clone().lerp(new THREE.Color(p.sky), 0.25);
-    for (const a of this.arms) a.material.uniforms.color.value.copy(crest);
+    this.texture = new THREE.DataTexture(this.bytes, N, N, THREE.RedFormat);
+    this.texture.wrapS = this.texture.wrapT = THREE.RepeatWrapping;
+    this.texture.magFilter = this.texture.minFilter = THREE.LinearFilter;
+    this.texture.needsUpdate = true;
   }
 
   clear(): void {
-    this.points.length = 0;
+    this.a.fill(0);
+    this.bytes.fill(0);
+    this.texture.needsUpdate = true;
+    this.acc = 0;
     this.lastX = Number.NaN;
-    this.lastZ = Number.NaN;
   }
 
-  update(t: number, x: number, z: number, heading: number, speed: number, waves: Wave[]): void {
-    const pts = this.points;
-    while (pts.length && t - pts[0].t > WAKE_LIFE) pts.shift();
-
-    if (speed > 0.6) {
-      const hx = Math.sin(heading);
-      const hz = Math.cos(heading);
-      const moved = Number.isNaN(this.lastX) ? Infinity : Math.hypot(x - this.lastX, z - this.lastZ);
-      if (moved > SPACING) {
-        if (moved > 4 * SPACING) pts.length = 0;
-        pts.push({ x: x - hx * 1.2, z: z - hz * 1.2, t, hx, hz, speed });
-        if (pts.length > MAX) pts.shift();
-        this.lastX = x;
-        this.lastZ = z;
+  /** Froth at a point: `amount` in the middle, nothing at `radius` metres. */
+  stir(x: number, z: number, radius: number, amount: number): void {
+    const r = radius / CELL;
+    const u = x / CELL - 0.5;
+    const v = z / CELL - 0.5;
+    for (let j = Math.ceil(v - r); j <= v + r; j++) {
+      for (let i = Math.ceil(u - r); i <= u + r; i++) {
+        const k = wrap(j) * N + wrap(i);
+        const d = Math.hypot(i - u, j - v) / r;
+        if (d < 1) this.a[k] = Math.min(1, Math.max(this.a[k], amount * (1 - d * d)));
       }
     }
-
-    for (let i = 0; i < pts.length; i++) {
-      const p = pts[i];
-      const age = t - p.t;
-      // Whitewater rolling over it wipes the wake out.
-      const clean = 1 - sampleWater(waves, p.x, p.z, t, _p).foam;
-      const f = clean * clean * Math.max(0, 1 - age / WAKE_LIFE);
-      const px = -p.hz;
-      const pz = p.hx;
-      const strength = Math.min(1, p.speed / 2.5);
-
-      const half = 0.32 + age * 0.45;
-      this.setPair(this.foam, i, p.x, p.z, px, pz, half, 0, f * f * strength * 0.7, t, waves);
-
-      const lateral = 0.5 + age * p.speed * KELVIN;
-      const w = 0.2 + age * 0.12;
-      const a = f * f * strength * 0.4;
-      this.setPair(this.arms[0], i, p.x, p.z, px, pz, w, lateral, a, t, waves);
-      this.setPair(this.arms[1], i, p.x, p.z, px, pz, w, -lateral, a, t, waves);
-    }
-    this.foam.finish(pts.length, t);
-    this.arms[0].finish(pts.length, t);
-    this.arms[1].finish(pts.length, t);
   }
 
-  private setPair(
-    rib: Ribbon, i: number, x: number, z: number, px: number, pz: number,
-    half: number, offset: number, a: number, t: number, waves: Wave[],
-  ): void {
-    const cx = x + px * offset;
-    const cz = z + pz * offset;
-    _l.set(cx - px * half, 0, cz - pz * half);
-    _r.set(cx + px * half, 0, cz + pz * half);
-    for (const v of [_l, _r]) {
-      v.y = sampleWater(waves, v.x, v.z, t, _p).y + LIFT;
+  /** Board tail at (x, z), `width` m across, doing `speed` m/s through the water. */
+  update(dt: number, x: number, z: number, width: number, speed: number): void {
+    this.reach(Math.round(x / CELL) - N / 2, Math.round(z / CELL) - N / 2);
+    const moved = Math.hypot(x - this.lastX, z - this.lastZ);
+    if (moved < 4 && speed > 0.8) {
+      const amount = Math.min(1, 0.12 + speed / 6);
+      const steps = Math.ceil(moved / CELL);
+      for (let i = 1; i <= steps; i++) {
+        const k = i / steps;
+        const jitter = (Math.random() - 0.5) * 0.5 * width;
+        this.stir(this.lastX + (x - this.lastX) * k + jitter, this.lastZ + (z - this.lastZ) * k, width * (0.5 + 0.4 * Math.random()), amount * (0.75 + 0.25 * Math.random()));
+      }
     }
-    rib.set(i, _l, _r, a);
+    this.lastX = x;
+    this.lastZ = z;
+    this.acc = Math.min(0.2, this.acc + dt);
+    if (this.acc >= STEP) {
+      this.fade(this.acc);
+      this.acc = 0;
+      for (let k = 0; k < this.bytes.length; k++) this.bytes[k] = 255 * this.a[k];
+      this.texture.needsUpdate = true;
+    }
+  }
+
+  /** Wipes the cells that stood for water now out of reach. */
+  private reach(i0: number, j0: number): void {
+    const di = i0 - this.i0;
+    const dj = j0 - this.j0;
+    if (Math.abs(di) >= N || Math.abs(dj) >= N) this.a.fill(0);
+    else {
+      for (let n = 0; n < Math.abs(di); n++) {
+        const i = wrap(di > 0 ? this.i0 + n : this.i0 - 1 - n);
+        for (let j = 0; j < N; j++) this.a[j * N + i] = 0;
+      }
+      for (let n = 0; n < Math.abs(dj); n++) {
+        const j = wrap(dj > 0 ? this.j0 + n : this.j0 - 1 - n);
+        this.a.fill(0, j * N, (j + 1) * N);
+      }
+    }
+    this.i0 = i0;
+    this.j0 = j0;
+  }
+
+  /** Froth thins out and spreads. */
+  private fade(dt: number): void {
+    const { a, b } = this;
+    const keep = Math.exp(-dt / LIFE);
+    const spread = Math.min(0.2, 2.4 * dt);
+    for (let j = 0; j < N; j++) {
+      const up = wrap(j - 1) * N;
+      const down = wrap(j + 1) * N;
+      for (let i = 0; i < N; i++) {
+        const k = j * N + i;
+        b[k] = keep * (a[k] + spread * (0.25 * (a[up + i] + a[down + i] + a[j * N + wrap(i - 1)] + a[j * N + wrap(i + 1)]) - a[k]));
+      }
+    }
+    this.a = b;
+    this.b = a;
   }
 }
