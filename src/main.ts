@@ -9,6 +9,7 @@ import { SettingsPanel } from './settings';
 import { StartScreen } from './start';
 import { TouchControls } from './touch';
 import { Online } from './online';
+import { FrameGraph } from './frames';
 import { t } from './i18n';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
@@ -96,6 +97,7 @@ declare global {
 }
 window.paddlesurf = game;
 
+const frames = params.has('frames') ? new FrameGraph(document.body) : null;
 let last = performance.now();
 function frame(now: number): void {
   const dt = (now - last) / 1000;
@@ -126,6 +128,7 @@ function frame(now: number): void {
     },
     now,
   );
+  frames?.frame(now, 1000 * dt, performance.now() - now, game.frameInfo());
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

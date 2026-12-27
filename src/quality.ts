@@ -60,7 +60,7 @@ function guess(): Quality {
   return short < 720 || (navigator.hardwareConcurrency || 8) <= 4 ? 'low' : 'medium';
 }
 
-function rendererName(): string {
+export function rendererName(): string {
   const gl = document.createElement('canvas').getContext('webgl2');
   if (!gl) return '';
   const info = gl.getExtension('WEBGL_debug_renderer_info');

@@ -16,7 +16,7 @@ import type { Spot, Surfer } from './roster';
 import type { Hud } from './hud';
 import { describeConditions, rollConditions, tideRising, type Conditions, type Preset } from './conditions';
 import { newSessionCode, seedRng } from './rng';
-import { DETAIL, stepDown, type Quality } from './quality';
+import { DETAIL, rendererName, stepDown, type Quality } from './quality';
 import { Adaptive } from './adaptive';
 import { LensDrops } from './lens';
 import { Remotes } from './remotes';
@@ -643,6 +643,15 @@ export class Game {
     const points = this.total + (this.phase === 'riding' ? Math.round((this.ride?.points ?? 0) * 10) : 0);
     const r = (v: number) => Math.round(v * 1000) / 1000;
     return [r(this.sim.t), r(b.x), r(b.y), r(b.z), r(b.heading), r(b.pitch), r(b.roll), r(st.fore), r(st.stroke), r(st.crouch), st.side, r(st.carve), r(fall), points, this.caught, this.phase === 'riding' ? 1 : 0];
+  }
+
+  private gpu: string | null = null;
+
+  /** For the ?frames graph: what this device is drawing with. */
+  frameInfo(): string {
+    const l = this.adaptive.level;
+    const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    return `${this.quality} · ${size.x}×${size.y} · px ${l.pixelRatio.toFixed(2)} of ${window.devicePixelRatio.toFixed(2)} · spray ${l.spray}${l.lens ? '' : ' · no lens'}\n${(this.gpu ??= rendererName())}`;
   }
 
   setHint(on: boolean): void {
