@@ -1,9 +1,11 @@
-// Static file server for the built game plus the high-score API, backed by SQLite (node:sqlite).
+// Static file server for the built game plus the high-score API, backed by SQLite (node:sqlite),
+// and the online rooms (rooms.mjs) on a WebSocket.
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { createReadStream, existsSync, mkdirSync, statSync } from 'node:fs';
 import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { attachRooms } from './rooms.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = process.env.DIST_DIR ?? join(ROOT, 'dist');
@@ -146,7 +148,7 @@ function serveStatic(req, res, url) {
   createReadStream(file).pipe(res);
 }
 
-createServer(async (req, res) => {
+const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://localhost');
   try {
     if (url.pathname === '/healthz') return json(res, 200, { ok: true });
@@ -156,4 +158,6 @@ createServer(async (req, res) => {
     console.error(err);
     if (!res.headersSent) json(res, 500, { error: 'server error' });
   }
-}).listen(PORT, () => console.log(`paddlesurf server on :${PORT}, db ${DB_PATH}, static ${DIST}`));
+});
+attachRooms(server);
+server.listen(PORT, () => console.log(`paddlesurf server on :${PORT}, db ${DB_PATH}, static ${DIST}`));

@@ -19,6 +19,7 @@ import { newSessionCode, seedRng } from './rng';
 import { DETAIL, stepDown, type Quality } from './quality';
 import { Adaptive } from './adaptive';
 import { LensDrops } from './lens';
+import { Remotes } from './remotes';
 import { sunColor, sunElevation, sunLow } from './sky';
 import { t as tr } from './i18n';
 
@@ -33,6 +34,8 @@ const MAX_STEPS = 6;
 const FAR_IN = 14;
 /** Slope that is just enough to keep a board going. */
 const RAMP_SLOPE = 0.16;
+/** Online, this far (s) behind the session's clock the waves are run ahead with nobody on them. */
+const CATCH_UP = 1.5;
 
 interface EndInfo {
   reason: EndReason;
@@ -115,6 +118,18 @@ export class Game {
   private lag = 0;
   /** Settings are open: everything stands still. */
   paused = false;
+  /** An online session: the server's clock (ms) and when on it the waves began. Everyone's waves follow it. */
+  online: { now: () => number; startAt: number } | null = null;
+  /** The spot of the online room: no other can be put in its place. */
+  lockedSpot: Spot | null = null;
+  /** Where along the beach this player starts (m): online, everyone has a place. */
+  lineupX = 0;
+  /** The other players of an online session. */
+  readonly others = new Remotes();
+  /** Running the waves ahead to where the session is. */
+  catchingUp = false;
+  /** How the rider stands, as drawn last: what the others are sent. */
+  private stand = { fore: 0, stroke: 0, crouch: 0, side: 1, carve: 0 };
   end: EndInfo | null = null;
   private total = 0;
   caught = 0;
@@ -171,7 +186,7 @@ export class Game {
 
     this.rig = new SurferRig(surfer.palette, surfer.look, DETAIL[this.quality]);
     this.rigKey = lookKey(surfer.look);
-    this.scene.add(this.rig.group);
+    this.scene.add(this.rig.group, this.others.group);
     this.sea.setRider(this.rig.boardSpec, (z) => this.rig.hull.halfWidth(z), surfer.palette.board, surfer.palette.wetsuit);
 
     // Peak hint: two flat blue arrows above the peak, pointing along the crest to either pocket.
@@ -237,6 +252,7 @@ export class Game {
   }
 
   applySpot(spot: Spot): void {
+    if (this.lockedSpot && spot !== this.lockedSpot) return;
     const moved = spot !== this.spot;
     this.spot = spot;
     const { sim } = this;
@@ -310,7 +326,7 @@ export class Game {
     this.total = 0;
     this.caught = 0;
     this.end = null;
-    this.toLineup(0);
+    this.toLineup(this.lineupX);
     if (localStorage.getItem(STEER_KEY)) {
       this.hud.flash(tr('Paddle into position and wait for the set. Today: {conds} · session {seed}.', { conds: describeConditions(this.conditions), seed: this.seed }), 6000);
     } else {
@@ -345,7 +361,7 @@ export class Game {
 
   update(dt: number): void {
     if (this.phase === 'waiting' || this.phase === 'riding') this.adaptive.frame(1000 * dt);
-    dt = this.paused && this.phase !== 'start' ? 0 : Math.min(dt, MAX_STEPS * STEP);
+    dt = this.paused && this.phase !== 'start' && !this.online ? 0 : Math.min(dt, MAX_STEPS * STEP);
     const input = this.input;
     if (input.wasPressed('KeyH')) this.setHint(!this.hint);
     if (input.wasPressed('KeyR') && this.canReturn()) {
@@ -376,6 +392,7 @@ export class Game {
     this.spray.update(waves, p.x, dt, this.camPos);
     if (this.spray.lensHits > 0) this.lens.splash(Math.min(4, this.spray.lensHits));
     this.placeRig(dt);
+    this.others.update(this.t, dt);
     this.updateHints();
     this.updateCamera(dt);
     this.spray.setSun(this.sea.setCamera(this.camera), sunColor(this.conditions.hour));
@@ -392,6 +409,27 @@ export class Game {
     const ctl = this.controls();
     // What is left over from last time, less this frame: how far the simulation has to go.
     let behind = dt - this.lag;
+    const on = this.phase === 'start' ? null : this.online;
+    if (on) {
+      // The waves follow the session's clock, not this machine's frames.
+      const target = (on.now() - on.startAt) / 1000;
+      if (target - sim.t > CATCH_UP) {
+        this.catchingUp = true;
+        const until = performance.now() + 12;
+        while (target - sim.t > STEP && performance.now() < until) sim.skip();
+      }
+      if (this.catchingUp) {
+        this.lag = 0;
+        this.t = sim.t;
+        if (target - sim.t > CATCH_UP) return;
+        this.catchingUp = false;
+        if (this.phase !== 'ended') {
+          this.phase = 'waiting';
+          this.toLineup(this.lineupX);
+        }
+      }
+      behind = target - sim.t;
+    }
     while (behind > 1e-9) {
       this.before = poseOf(sim.board);
       this.skiBefore = sim.ski && skiPoseOf(sim.ski);
@@ -400,7 +438,7 @@ export class Game {
       behind -= STEP;
       for (const e of sim.events.splice(0)) this.tell(e);
     }
-    this.lag = Math.max(0, -behind);
+    this.lag = Math.min(STEP, Math.max(0, -behind));
     this.t = sim.t - this.lag;
     sim.waves.setLag(this.lag);
     const a = this.before;
@@ -502,7 +540,7 @@ export class Game {
   private backAt(): number {
     const w = this.sim.waves;
     const next = w.nextSetWave(0, this.sim.lineupZ);
-    return THREE.MathUtils.clamp(next?.peakX ?? w.lastSetPeakX, -45, 45);
+    return THREE.MathUtils.clamp(next?.peakX ?? w.lastSetPeakX, -45, 45) + this.lineupX;
   }
 
   private canReturn(): boolean {
@@ -590,8 +628,21 @@ export class Game {
     // On the rope the chest faces the way the wave will be ridden.
     if (ski?.held && ski.state === 'whip') this.stance = -ski.side as 1 | -1;
     this.rig.dt = dt;
-    this.rig.pose(b.fore, stroke, crouch, ski?.held ? this.stance : crouch > 0 && !paddling && ride ? (-ride.dir as 1 | -1) : b.side, lookYaw, lookPitch, carve, idle);
+    const side = ski?.held ? this.stance : crouch > 0 && !paddling && ride ? (-ride.dir as 1 | -1) : b.side;
+    this.stand = { fore: b.fore, stroke, crouch, side, carve };
+    this.rig.pose(b.fore, stroke, crouch, side, lookYaw, lookPitch, carve, idle);
     if (this.ski && s) this.ski.string(this.rig.rope && this.rig.towHand, (x, z) => seaHeightAt(this.sim.waves.waves, x, z, this.t));
+  }
+
+  /** This player for the others of an online session: where the board is and how the rider stands (see `P` in remotes.ts). */
+  snapshot(): number[] {
+    const b = this.sim.board;
+    const e = this.end;
+    const fall = this.phase === 'ended' && e && WIPEOUTS.includes(e.reason) ? Math.max(0, this.sim.t - e.t) : -1;
+    const st = this.stand;
+    const points = this.total + (this.phase === 'riding' ? Math.round((this.ride?.points ?? 0) * 10) : 0);
+    const r = (v: number) => Math.round(v * 1000) / 1000;
+    return [r(this.sim.t), r(b.x), r(b.y), r(b.z), r(b.heading), r(b.pitch), r(b.roll), r(st.fore), r(st.stroke), r(st.crouch), st.side, r(st.carve), r(fall), points, this.caught, this.phase === 'riding' ? 1 : 0];
   }
 
   setHint(on: boolean): void {

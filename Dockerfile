@@ -11,6 +11,7 @@ WORKDIR /app
 ENV NODE_ENV=production PORT=80 DB_PATH=/data/scores.db
 COPY --from=build /app/dist ./dist
 COPY server ./server
+COPY --from=build /app/node_modules/ws ./node_modules/ws
 VOLUME /data
 EXPOSE 80
 HEALTHCHECK --interval=10s --timeout=3s CMD wget -qO- http://127.0.0.1/healthz >/dev/null || exit 1

@@ -8,10 +8,11 @@ import { loadQuality } from './quality';
 import { SettingsPanel } from './settings';
 import { StartScreen } from './start';
 import { TouchControls } from './touch';
+import { Online } from './online';
 import { t } from './i18n';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
-app.innerHTML = `<canvas id="gl"></canvas><div id="hud"></div><div id="start"></div><div id="touch"></div><div id="settings"></div>`;
+app.innerHTML = `<canvas id="gl"></canvas><div id="hud"></div><div id="online"></div><div id="start"></div><div id="touch"></div><div id="settings"></div>`;
 
 const canvas = document.querySelector<HTMLCanvasElement>('#gl')!;
 const roster = loadRoster();
@@ -43,6 +44,11 @@ const start = new StartScreen(document.querySelector<HTMLElement>('#start')!, ro
   settings.refresh();
 });
 new TouchControls(document.querySelector<HTMLElement>('#touch')!, canvas, hud.element, game.input, settings);
+
+// Online: a room link (?room=) leads straight into its lobby.
+const online = new Online(game, start, roster, hud, document.querySelector<HTMLElement>('#online')!);
+const linkRoom = params.get('room');
+if (linkRoom) online.join(linkRoom);
 
 function renderConditions(): void {
   start.setConditions(PRESETS, game.preset, (id) => {
@@ -95,6 +101,7 @@ function frame(now: number): void {
   const dt = (now - last) / 1000;
   last = now;
   game.update(dt);
+  online.frame(now);
   const starting = game.phase === 'start';
   start.setVisible(starting);
   document.body.classList.toggle('starting', starting);

@@ -315,3 +315,24 @@ body.starting .top-left, body.starting .controls, body.starting .gauges, body.st
   button.primary:hover { background: #ffd862; }
   .start-screen .mini:hover { background: rgba(255,255,255,0.18); }
 }
+
+/* Online: the lobby on the start screen, and the list of players while surfing. */
+button.primary.alt { color: #fff; background: #2d7fb8; }
+.ss-room { flex: 1 1 100%; font-size: 13px; padding: 6px 10px; border-radius: 8px; background: rgba(45, 127, 184, 0.45); }
+.lobby-link input { flex: 1 1 220px; width: auto; max-width: 460px; letter-spacing: 0; text-transform: none; font-size: 13px; }
+.lobby-players { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 10px; max-width: 560px; }
+.lobby-player { display: flex; align-items: baseline; gap: 8px; padding: 8px 12px; border-radius: 8px; background: rgba(255,255,255,0.08); }
+.lobby-player i { font-style: normal; font-size: 11px; opacity: 0.7; }
+.lobby-player span { margin-left: auto; font-size: 13px; opacity: 0.85; }
+.lobby-player.ready span { color: #86e39a; opacity: 1; font-weight: 600; }
+.lobby-player.selecting span { animation: pulse 1.4s infinite; }
+.lobby-player.off { opacity: 0.5; }
+.lobby-wait { font-size: 14px; text-shadow: 0 1px 4px rgba(0,0,0,0.8); }
+.online-list { right: max(14px, env(safe-area-inset-right)); top: max(14px, env(safe-area-inset-top)); min-width: 150px; max-width: 46vw; padding: 8px 12px; font-size: 13px; pointer-events: none; z-index: 1; }
+body.touch-device .online-list { top: calc(max(14px, env(safe-area-inset-top)) + 46px); }
+.online-row { display: flex; gap: 12px; justify-content: space-between; }
+.online-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.online-row.me { color: #f2c84b; }
+.online-row.out { opacity: 0.5; }
+@media (hover: hover) { button.primary.alt:hover { background: #3a93d0; } }
+@media (max-width: 720px), (max-height: 500px) { .online-list { font-size: 11px; padding: 6px 8px; min-width: 110px; } }

@@ -13,6 +13,19 @@ npm run dev
 
 Open the printed URL. The UI is in English or Spanish, following the browser language (`?lang=es` or `?lang=en` forces one; strings live in `src/i18n.ts`). The start screen shows your surfer idling on the board: pick a face (Alfredo, Julian, Ferchu or el Tano, each a real photo laid over a head shaped a little like it), a board and a paddle, type the name for the high scores, then pick the spot from the photo tiles and paddle out. Settings > "Back to the start screen" brings it back.
 
+## Online with friends
+
+On the spot step, **Play online with friends** opens a room at that spot, conditions and session code and
+gives a link (`?room=CODE`). Whoever opens it lands in that room, picks surfer, board and paddle and says
+**Ready**; everyone sees who is in the lobby and who is still choosing. The one who opened the room starts
+it: **Start now**, or **Start when all are ready**. Up to 10 surfers; the link keeps working once the
+session is under way, and latecomers are run ahead to where the waves are.
+
+Everyone gets the same waves at the same time: they are deterministic from the session code and follow the
+server's clock. Each client simulates its own board and sends its pose 15 times a second over a WebSocket
+(`/api/room`, `server/rooms.mjs`); the others are drawn between poses (`src/remotes.ts`). Rooms live in
+memory only.
+
 ## The game loop
 
 There is one motion model for sitting, paddling, catching and riding: a board of 3.2 m with a person on it, floating on moving water. Nothing decides that a wave is "caught"; the slope of the water pushes, and the board either keeps up or is left behind.

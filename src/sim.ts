@@ -166,6 +166,11 @@ export class Sim {
     }
   }
 
+  /** One step of the waves alone: for catching up with a session that is already under way. */
+  skip(): void {
+    this.waves.step();
+  }
+
   /** One step with nobody playing: the waves go by and the board stays where it is. */
   idle(): void {
     this.waves.step();

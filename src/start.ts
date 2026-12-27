@@ -21,7 +21,14 @@ export class StartScreen {
   private game: Game;
   private hud: Hud;
   private onChange: () => void;
-  private step: 1 | 2 = 1;
+  private step: 1 | 2 | 3 = 1;
+  /** The online lobby (step 3) and the line about the room on the surfer step: filled in by online.ts. */
+  readonly lobbyEl: HTMLElement;
+  readonly roomEl: HTMLElement;
+  /** Step 2: open an online room at this spot. */
+  onOnline: () => void = () => undefined;
+  /** Set while in an online room: the surfer step ends in "ready" instead of the spot. */
+  onReady: (() => void) | null = null;
   private facesEl: HTMLElement;
   private boardsEl: HTMLElement;
   private paddlesEl: HTMLElement;
@@ -51,6 +58,7 @@ export class StartScreen {
           <div class="ss-group"><div class="label">${t('Paddle')}</div><div id="ss-paddles" class="tiles"></div></div>
         </div>
         <div class="ss-bottom">
+          <div id="ss-room" class="ss-room hidden"></div>
           <label class="ss-name">${t('Name for the high scores')} <input id="ss-name" maxlength="24" autocomplete="off" spellcheck="false"></label>
           <button id="ss-next" class="primary">${t('Next: pick the spot')}</button>
           <button id="ss-scores" class="mini">${t('High scores')}</button>
@@ -73,10 +81,12 @@ export class StartScreen {
         </div>
         <div class="ss-bottom">
           <button id="ss-play" class="primary">${t('Paddle out')}</button>
+          <button id="ss-online" class="primary alt">${t('Play online with friends')}</button>
           <p class="small ss-help">${t('Wait for the set just outside where it breaks. Face the beach, paddle until you <b>match the speed</b> of the wave, then carve along it and stay on the <b>ramp</b>, ahead of the foam.')}
             <span class="keyboard-only">${t('<b>Left/right</b> turn and carve, <b>up</b> paddles and puts your weight forward (faster), <b>down</b> puts it back (slower), <b>Space</b> paddles hard, <b>Space + down</b> brakes with the paddle, <b>H</b> hints, <b>Esc</b> settings.')}</span></p>
         </div>
-      </div>`;
+      </div>
+      <div id="ss-lobby" class="ss-step ss-lobby hidden"></div>`;
     const q = <T extends HTMLElement = HTMLElement>(id: string) => root.querySelector<T>(id)!;
     this.facesEl = q('#ss-faces');
     this.boardsEl = q('#ss-boards');
@@ -86,18 +96,24 @@ export class StartScreen {
     this.nameEl = q<HTMLInputElement>('#ss-name');
     this.seedEl = q<HTMLInputElement>('#ss-seed');
     this.seedNote = q('#ss-seed-note');
+    this.lobbyEl = q('#ss-lobby');
+    this.roomEl = q('#ss-room');
     this.nameEl.value = loadPlayerName(this.surfer.name);
     // Clicks and keys inside the overlay are UI, not game input.
     for (const ev of ['pointerdown', 'click', 'keydown', 'keyup', 'touchstart']) root.addEventListener(ev, (e) => e.stopPropagation());
 
-    q('#ss-next').addEventListener('click', () => this.goto(2));
+    q('#ss-next').addEventListener('click', () => this.next());
+    q('#ss-online').addEventListener('click', () => {
+      this.commitName();
+      this.onOnline();
+    });
     q('#ss-back').addEventListener('click', () => this.goto(1));
     q('#ss-scores').addEventListener('click', () => hud.openBoard());
     q('#ss-play').addEventListener('click', () => this.play());
     this.nameEl.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        this.goto(2);
+        this.next();
       }
     });
     this.nameEl.addEventListener('change', () => this.commitName());
@@ -115,12 +131,28 @@ export class StartScreen {
     this.hud.setPlayerName(name);
   }
 
-  private goto(step: 1 | 2): void {
+  private next(): void {
+    if (!this.onReady) return this.goto(2);
+    this.commitName();
+    this.onReady();
+  }
+
+  /** What the button that leaves the surfer step says. */
+  setNextLabel(text: string | null): void {
+    this.root.querySelector('#ss-next')!.textContent = text ?? t('Next: pick the spot');
+  }
+
+  get shownStep(): 1 | 2 | 3 {
+    return this.step;
+  }
+
+  goto(step: 1 | 2 | 3): void {
     this.step = step;
-    if (step === 2) this.commitName();
+    if (step !== 1) this.commitName();
     this.game.startView = step === 1 ? 'surfer' : 'spot';
     this.root.querySelector('.ss-surfer')!.classList.toggle('hidden', step !== 1);
     this.root.querySelector('.ss-spot')!.classList.toggle('hidden', step !== 2);
+    this.lobbyEl.classList.toggle('hidden', step !== 3);
   }
 
   private play(): void {
