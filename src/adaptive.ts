@@ -11,6 +11,9 @@ const SETTLE = 1000;
 const HOLD = 20000;
 /** Frames come in whole screen refreshes, so one step down may show no gain yet; this many without any mean a cap. */
 const PATIENCE = 4;
+/** A frame this long (ms) missed a refresh; more than this share of them shows as the motion surging, whatever the mean. */
+const MISSED = 1.4 * TARGET;
+const MISSES = 0.04;
 
 export interface Level {
   pixelRatio: number;
@@ -23,6 +26,7 @@ export class Adaptive {
   private at = 0;
   private sum = 0;
   private count = 0;
+  private missed = 0;
   private slow = 0;
   private quick = 0;
   private now = 0;
@@ -34,6 +38,7 @@ export class Adaptive {
   private reversals = 0;
   /** Level and frame time when the present way down began; null once it has paid off. */
   private from: { at: number; ms: number } | null = null;
+  private fine = 0;
   private done = false;
   private readonly apply: (l: Level) => void;
   private readonly tooSlow: () => void;
@@ -58,20 +63,24 @@ export class Adaptive {
     if (this.done) return;
     this.now += ms;
     if (ms > PAUSE) {
-      this.sum = this.count = 0;
+      this.sum = this.count = this.missed = 0;
       this.quietUntil = this.now + SETTLE;
       return;
     }
     if (this.now < this.quietUntil) return;
     this.sum += ms;
     this.count++;
+    if (ms > MISSED) this.missed++;
     if (this.count < FRAMES && this.sum < WINDOW) return;
     const mean = this.sum / this.count;
-    this.sum = this.count = 0;
-    this.slow = mean > 1.25 * TARGET ? this.slow + 1 : 0;
-    this.quick = mean < 1.05 * TARGET ? this.quick + 1 : 0;
+    const misses = this.missed / this.count;
+    this.sum = this.count = this.missed = 0;
+    const slow = mean > 1.25 * TARGET || misses > MISSES;
+    this.slow = slow ? this.slow + 1 : 0;
+    this.fine = slow ? 0 : this.fine + 1;
+    this.quick = mean < 1.05 * TARGET && misses < MISSES / 4 ? this.quick + 1 : 0;
     const last = this.ladder.length - 1;
-    if (this.from && mean < 0.92 * this.from.ms) this.from = null;
+    if (this.from && (mean < 0.92 * this.from.ms || this.fine >= 2)) this.from = null;
     if (this.slow >= 2) {
       if (this.from && (this.at - this.from.at >= PATIENCE || this.at === last)) {
         // Nothing gained all the way down: something else holds the frame rate, so give the pixels back.
@@ -99,7 +108,7 @@ export class Adaptive {
 
   private move(by: number): void {
     this.at += by;
-    this.slow = this.quick = 0;
+    this.slow = this.quick = this.fine = 0;
     this.changedAt = this.now;
     this.quietUntil = this.now + SETTLE;
     this.apply(this.level);
